@@ -1585,7 +1585,7 @@ jobs:
               private lateinit var appName: EditText
               private var pendingName = ""
 
-              private val modes = ModeController(this) { bindModes() }
+              private val modes: ModeController = ModeController(this) { bindModes() }
 
               private val pickImage =
                   registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -1642,7 +1642,9 @@ jobs:
                   bindModes()
               }
 
-              private fun bindModes() = modes.bind(findViewById(R.id.modesRoot))
+              private fun bindModes() {
+                  modes.bind(findViewById<View>(R.id.modesRoot))
+              }
 
               private fun askCustomName() {
                   val pad = (20 * resources.displayMetrics.density).toInt()
