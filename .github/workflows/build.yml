@@ -4,15 +4,1876 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: for f in *.zip; do unzip -oq "$f"; done
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-      - name: Build
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+      - name: Create project files
+        run: |
+          mkdir -p SmsShield && cd SmsShield
+          mkdir -p 'app'
+          cat > 'app/build.gradle.kts' <<'EOF_FILE_0'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.smsshield.app"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.smsshield.app"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("com.google.android.material:material:1.12.0")
+              implementation("androidx.recyclerview:recyclerview:1.3.2")
+          }
+          EOF_FILE_0
+          mkdir -p 'app/src/main'
+          cat > 'app/src/main/AndroidManifest.xml' <<'EOF_FILE_1'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-feature android:name="android.hardware.telephony" android:required="false" />
+
+              <uses-permission android:name="android.permission.READ_SMS" />
+              <uses-permission android:name="android.permission.SEND_SMS" />
+              <uses-permission android:name="android.permission.RECEIVE_SMS" />
+              <uses-permission android:name="android.permission.RECEIVE_MMS" />
+              <uses-permission android:name="android.permission.RECEIVE_WAP_PUSH" />
+              <uses-permission android:name="android.permission.READ_CONTACTS" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.SmsShield">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <!-- Required for a default SMS app: compose screen that handles sms:/smsto: links -->
+                  <activity
+                      android:name=".ConversationActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND" />
+                          <action android:name="android.intent.action.SENDTO" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="sms" />
+                          <data android:scheme="smsto" />
+                          <data android:scheme="mms" />
+                          <data android:scheme="mmsto" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="sms" />
+                          <data android:scheme="smsto" />
+                      </intent-filter>
+                  </activity>
+
+                  <activity android:name=".SettingsActivity" android:exported="false" />
+                  <activity android:name=".BlockedActivity" android:exported="false" />
+
+                  <!-- Required for a default SMS app: receives every incoming SMS -->
+                  <receiver
+                      android:name=".SmsReceiver"
+                      android:exported="true"
+                      android:permission="android.permission.BROADCAST_SMS">
+                      <intent-filter>
+                          <action android:name="android.provider.Telephony.SMS_DELIVER" />
+                      </intent-filter>
+                  </receiver>
+
+                  <!-- Required for a default SMS app: MMS receiver -->
+                  <receiver
+                      android:name=".MmsReceiver"
+                      android:exported="true"
+                      android:permission="android.permission.BROADCAST_WAP_PUSH">
+                      <intent-filter>
+                          <action android:name="android.provider.Telephony.WAP_PUSH_DELIVER" />
+                          <data android:mimeType="application/vnd.wap.mms-message" />
+                      </intent-filter>
+                  </receiver>
+
+                  <receiver android:name=".SentReceiver" android:exported="false" />
+
+                  <!-- Required for a default SMS app: "reply with message" from the call screen -->
+                  <service
+                      android:name=".HeadlessSmsSendService"
+                      android:exported="true"
+                      android:permission="android.permission.SEND_RESPOND_VIA_MESSAGE">
+                      <intent-filter>
+                          <action android:name="android.intent.action.RESPOND_VIA_MESSAGE" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:scheme="sms" />
+                          <data android:scheme="smsto" />
+                          <data android:scheme="mms" />
+                          <data android:scheme="mmsto" />
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOF_FILE_1
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/BlockedLog.kt' <<'EOF_FILE_2'
+          package com.smsshield.app
+
+          import android.content.Context
+          import org.json.JSONArray
+          import org.json.JSONObject
+
+          /**
+           * Delete kiye gaye OTP ki ek copy app ke andar rakhta hai (last 200),
+           * taaki agar galti se koi asli OTP delete ho jaye to aap use yahan se dekh sako.
+           */
+          object BlockedLog {
+              data class Entry(val address: String, val body: String, val time: Long)
+
+              private const val KEY = "blocked_log"
+              private const val MAX = 200
+
+              @Synchronized
+              fun add(c: Context, address: String, body: String, time: Long) {
+                  val list = all(c).toMutableList()
+                  list.add(0, Entry(address, body, time))
+                  write(c, list.take(MAX))
+              }
+
+              fun all(c: Context): List<Entry> {
+                  val raw = Prefs.get(c).getString(KEY, "[]") ?: "[]"
+                  return try {
+                      val arr = JSONArray(raw)
+                      (0 until arr.length()).map { i ->
+                          val o = arr.getJSONObject(i)
+                          Entry(o.optString("a"), o.optString("b"), o.optLong("t"))
+                      }
+                  } catch (e: Exception) {
+                      emptyList()
+                  }
+              }
+
+              fun clear(c: Context) = write(c, emptyList())
+
+              private fun write(c: Context, list: List<Entry>) {
+                  val arr = JSONArray()
+                  list.forEach { arr.put(JSONObject().put("a", it.address).put("b", it.body).put("t", it.time)) }
+                  Prefs.get(c).edit().putString(KEY, arr.toString()).apply()
+              }
+          }
+          EOF_FILE_2
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/BombGuard.kt' <<'EOF_FILE_3'
+          package com.smsshield.app
+
+          import android.content.Context
+          import org.json.JSONArray
+          import org.json.JSONObject
+
+          /**
+           * SMS bomber detection.
+           *
+           * Rule: agar [Prefs.windowMinutes] (default 2) minute ke andar [Prefs.threshold]
+           * (default 4) ya zyada OTP jaise messages aayein, to bombing maana jata hai:
+           *  - us window ke pehle aaye OTP inbox se delete ho jaate hain
+           *  - naye OTP inbox mein aate hi nahi (seedha drop)
+           *  - bombing mode tab tak chalta hai jab tak window bhar koi naya OTP na aaye
+           * Normal messages (jo OTP jaise nahi hain) aur whitelist wale kabhi nahi chhue jaate.
+           */
+          object BombGuard {
+
+              private val keyword = Regex(
+                  "(?i)(otp|one[\\s-]?time|verification|verify|passcode|security code|login code|\\bcode\\b|\\bpin\\b|ओटीपी|सत्यापन|कोड)"
+              )
+              private val digits = Regex("(?<!\\d)\\d{4,8}(?!\\d)")
+
+              fun isOtpLike(body: String): Boolean =
+                  keyword.containsMatchIn(body) && digits.containsMatchIn(body)
+
+              fun isWhitelisted(c: Context, address: String, body: String): Boolean {
+                  val a = address.lowercase()
+                  val b = body.lowercase()
+                  return Prefs.whitelist(c).any { a.contains(it) || b.contains(it) }
+              }
+
+              data class Recent(
+                  val time: Long,
+                  val uri: String?,
+                  val notifId: Int,
+                  val address: String,
+                  val body: String
+              )
+
+              class Decision(
+                  /** OTP jaisa message hai jo bombing count mein ginna hai. */
+                  val countable: Boolean,
+                  /** Is message ko inbox mein mat daalo. */
+                  val drop: Boolean,
+                  /** Pehle aaye OTP jo ab delete karne hain. */
+                  val toDelete: List<Recent>
+              )
+
+              fun decide(c: Context, address: String, body: String, now: Long): Decision {
+                  if (!Prefs.enabled(c) || !isOtpLike(body) || isWhitelisted(c, address, body)) {
+                      return Decision(countable = false, drop = false, toDelete = emptyList())
+                  }
+                  val windowMs = Prefs.windowMinutes(c) * 60_000L
+                  val sp = Prefs.get(c)
+                  val recent = load(c).filter { now - it.time <= windowMs }
+                  val bombUntil = sp.getLong("bomb_until", 0L)
+
+                  // Bombing already chal raha hai, ya abhi threshold cross hua
+                  if (now < bombUntil || recent.size + 1 >= Prefs.threshold(c)) {
+                      sp.edit().putLong("bomb_until", now + windowMs).apply()
+                      save(c, emptyList())
+                      return Decision(countable = true, drop = true, toDelete = recent)
+                  }
+                  save(c, recent)
+                  return Decision(countable = true, drop = false, toDelete = emptyList())
+              }
+
+              fun record(c: Context, r: Recent) {
+                  save(c, load(c) + r)
+              }
+
+              fun isActive(c: Context): Boolean =
+                  System.currentTimeMillis() < Prefs.get(c).getLong("bomb_until", 0L)
+
+              private fun load(c: Context): List<Recent> {
+                  val raw = Prefs.get(c).getString("recent_otps", "[]") ?: "[]"
+                  return try {
+                      val arr = JSONArray(raw)
+                      (0 until arr.length()).map { i ->
+                          val o = arr.getJSONObject(i)
+                          Recent(
+                              time = o.getLong("t"),
+                              uri = if (o.has("u")) o.getString("u") else null,
+                              notifId = o.optInt("n", 0),
+                              address = o.optString("a", ""),
+                              body = o.optString("b", "")
+                          )
+                      }
+                  } catch (e: Exception) {
+                      emptyList()
+                  }
+              }
+
+              private fun save(c: Context, list: List<Recent>) {
+                  val arr = JSONArray()
+                  list.takeLast(50).forEach { r ->
+                      val o = JSONObject()
+                          .put("t", r.time)
+                          .put("n", r.notifId)
+                          .put("a", r.address)
+                          .put("b", r.body)
+                      if (r.uri != null) o.put("u", r.uri)
+                      arr.put(o)
+                  }
+                  Prefs.get(c).edit().putString("recent_otps", arr.toString()).apply()
+              }
+          }
+          EOF_FILE_3
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/ConversationActivity.kt' <<'EOF_FILE_4'
+          package com.smsshield.app
+
+          import android.content.Intent
+          import android.database.ContentObserver
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.Telephony
+          import android.text.format.DateUtils
+          import android.view.Gravity
+          import android.view.LayoutInflater
+          import android.view.MenuItem
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.EditText
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.recyclerview.widget.LinearLayoutManager
+          import androidx.recyclerview.widget.RecyclerView
+          import com.google.android.material.color.MaterialColors
+          import java.text.DateFormat
+          import java.util.concurrent.Executors
+
+          class ConversationActivity : AppCompatActivity() {
+
+              companion object {
+                  const val EXTRA_THREAD = "thread_id"
+                  const val EXTRA_ADDRESS = "address"
+              }
+
+              @Volatile
+              private var threadId = -1L
+              private var address = ""
+
+              private val io = Executors.newSingleThreadExecutor()
+              private val adapter = MsgAdapter()
+              private lateinit var list: RecyclerView
+              private lateinit var input: EditText
+              private lateinit var numberField: EditText
+
+              private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                  override fun onChange(selfChange: Boolean) = load()
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_conversation)
+                  supportActionBar?.setDisplayHomeAsUpEnabled(true)
+
+                  list = findViewById(R.id.messages)
+                  input = findViewById(R.id.input)
+                  numberField = findViewById(R.id.number)
+                  list.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
+                  list.adapter = adapter
+                  findViewById<View>(R.id.send).setOnClickListener { send() }
+
+                  parseIntent(intent)
+              }
+
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  parseIntent(intent)
+                  load()
+              }
+
+              private fun parseIntent(i: Intent) {
+                  threadId = i.getLongExtra(EXTRA_THREAD, -1L)
+                  address = i.getStringExtra(EXTRA_ADDRESS) ?: ""
+
+                  val data = i.data
+                  if (data != null && data.scheme in listOf("sms", "smsto", "mms", "mmsto")) {
+                      val ssp = data.schemeSpecificPart ?: ""
+                      address = ssp.substringBefore('?').replace(';', ',').trim()
+                      val bodyParam = ssp.substringAfter('?', "")
+                          .split('&').firstOrNull { it.startsWith("body=") }?.removePrefix("body=")
+                      val text = i.getStringExtra("sms_body") ?: i.getStringExtra(Intent.EXTRA_TEXT) ?: bodyParam
+                      if (!text.isNullOrEmpty()) input.setText(text)
+                  } else if (i.action == Intent.ACTION_SEND) {
+                      i.getStringExtra(Intent.EXTRA_TEXT)?.let { input.setText(it) }
+                  }
+
+                  if (threadId < 0 && address.isNotBlank()) {
+                      threadId = try {
+                          Telephony.Threads.getOrCreateThreadId(this, address)
+                      } catch (e: Exception) {
+                          -1L
+                      }
+                  }
+                  updateHeader()
+              }
+
+              private fun updateHeader() {
+                  numberField.visibility = if (address.isBlank()) View.VISIBLE else View.GONE
+                  title = if (address.isBlank()) getString(R.string.new_message) else ContactUtil.nameFor(this, address)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
+                  load()
+                  val t = threadId
+                  if (t > 0) {
+                      Notifier.cancel(this, Notifier.idForThread(t))
+                      if (SmsRepo.isDefault(this)) io.execute { SmsRepo.markRead(applicationContext, t) }
+                  }
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  contentResolver.unregisterContentObserver(observer)
+              }
+
+              private fun load() {
+                  val t = threadId
+                  if (t < 0) {
+                      adapter.submit(emptyList())
+                      return
+                  }
+                  io.execute {
+                      val msgs = SmsRepo.messages(applicationContext, t)
+                      runOnUiThread {
+                          adapter.submit(msgs)
+                          if (msgs.isNotEmpty()) list.scrollToPosition(msgs.size - 1)
+                      }
+                  }
+              }
+
+              private fun send() {
+                  val text = input.text.toString().trim()
+                  if (text.isEmpty()) return
+                  if (address.isBlank()) address = numberField.text.toString().trim()
+                  if (address.isBlank()) {
+                      Toast.makeText(this, R.string.enter_number, Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  if (!SmsRepo.isDefault(this)) {
+                      Toast.makeText(this, R.string.need_default, Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  input.setText("")
+                  val to = address
+                  io.execute {
+                      SmsSender.send(applicationContext, to, text)
+                      if (threadId < 0) {
+                          threadId = try {
+                              Telephony.Threads.getOrCreateThreadId(applicationContext, to)
+                          } catch (e: Exception) {
+                              -1L
+                          }
+                      }
+                      runOnUiThread {
+                          updateHeader()
+                          load()
+                      }
+                  }
+              }
+
+              override fun onOptionsItemSelected(item: MenuItem): Boolean {
+                  if (item.itemId == android.R.id.home) {
+                      finish()
+                      return true
+                  }
+                  return super.onOptionsItemSelected(item)
+              }
+          }
+
+          class MsgAdapter : RecyclerView.Adapter<MsgAdapter.VH>() {
+              private var items: List<Msg> = emptyList()
+
+              fun submit(list: List<Msg>) {
+                  items = list
+                  notifyDataSetChanged()
+              }
+
+              class VH(v: View) : RecyclerView.ViewHolder(v) {
+                  val bubble: LinearLayout = v.findViewById(R.id.bubble)
+                  val body: TextView = v.findViewById(R.id.body)
+                  val meta: TextView = v.findViewById(R.id.meta)
+              }
+
+              override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+                  val v = LayoutInflater.from(parent.context).inflate(R.layout.item_message, parent, false)
+                  val h = VH(v)
+                  h.body.maxWidth = (parent.resources.displayMetrics.widthPixels * 0.75f).toInt()
+                  return h
+              }
+
+              override fun getItemCount() = items.size
+
+              override fun onBindViewHolder(h: VH, position: Int) {
+                  val m = items[position]
+                  val incoming = m.type == Telephony.Sms.MESSAGE_TYPE_INBOX
+
+                  val lp = h.bubble.layoutParams as FrameLayout.LayoutParams
+                  lp.gravity = if (incoming) Gravity.START else Gravity.END
+                  h.bubble.layoutParams = lp
+
+                  val bg = MaterialColors.getColor(
+                      h.bubble,
+                      if (incoming) com.google.android.material.R.attr.colorSurfaceVariant
+                      else com.google.android.material.R.attr.colorPrimaryContainer
+                  )
+                  val fg = MaterialColors.getColor(
+                      h.bubble,
+                      if (incoming) com.google.android.material.R.attr.colorOnSurfaceVariant
+                      else com.google.android.material.R.attr.colorOnPrimaryContainer
+                  )
+                  val density = h.bubble.resources.displayMetrics.density
+                  h.bubble.background = GradientDrawable().apply {
+                      cornerRadius = 18f * density
+                      setColor(bg)
+                  }
+                  h.body.setTextColor(fg)
+                  h.meta.setTextColor(fg)
+                  h.body.text = m.body
+
+                  val time = DateUtils.formatSameDayTime(
+                      m.date, System.currentTimeMillis(), DateFormat.SHORT, DateFormat.SHORT
+                  ).toString()
+                  val ctx = h.itemView.context
+                  h.meta.text = when (m.type) {
+                      Telephony.Sms.MESSAGE_TYPE_OUTBOX, Telephony.Sms.MESSAGE_TYPE_QUEUED ->
+                          ctx.getString(R.string.sending)
+                      Telephony.Sms.MESSAGE_TYPE_FAILED -> ctx.getString(R.string.failed)
+                      else -> time
+                  }
+              }
+          }
+          EOF_FILE_4
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/IncomingHandler.kt' <<'EOF_FILE_5'
+          package com.smsshield.app
+
+          import android.content.Context
+          import android.net.Uri
+
+          /** Har aane wale SMS ka faisla: inbox mein daalo, ya bomber hai to delete. */
+          object IncomingHandler {
+
+              @Synchronized
+              fun handle(c: Context, address: String, body: String, sentAt: Long, subId: Int) {
+                  val now = System.currentTimeMillis()
+                  val d = BombGuard.decide(c, address, body, now)
+
+                  if (d.drop) {
+                      // Yeh message inbox mein jayega hi nahi
+                      BlockedLog.add(c, address, body, now)
+                      // Bombing shuru hone se pehle aaye OTP bhi hatao
+                      for (r in d.toDelete) {
+                          r.uri?.let { SmsRepo.delete(c, Uri.parse(it)) }
+                          Notifier.cancel(c, r.notifId)
+                          BlockedLog.add(c, r.address, r.body, r.time)
+                      }
+                      Prefs.addBlocked(c, 1 + d.toDelete.size)
+                      Notifier.bombSummary(c)
+                      return
+                  }
+
+                  val uri = SmsRepo.insertInbox(c, address, body, sentAt, now, subId)
+                  val threadId = SmsRepo.threadIdOf(c, uri)
+                  val notifId = Notifier.showIncoming(c, address, body, threadId)
+                  if (d.countable) {
+                      BombGuard.record(c, BombGuard.Recent(now, uri?.toString(), notifId, address, body))
+                  }
+              }
+          }
+          EOF_FILE_5
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/MainActivity.kt' <<'EOF_FILE_6'
+          package com.smsshield.app
+
+          import android.Manifest
+          import android.app.role.RoleManager
+          import android.content.Intent
+          import android.database.ContentObserver
+          import android.graphics.Typeface
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.Telephony
+          import android.text.format.DateUtils
+          import android.view.LayoutInflater
+          import android.view.Menu
+          import android.view.MenuItem
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.Button
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.appcompat.app.AlertDialog
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.recyclerview.widget.LinearLayoutManager
+          import androidx.recyclerview.widget.RecyclerView
+          import com.google.android.material.floatingactionbutton.FloatingActionButton
+          import java.text.DateFormat
+          import java.util.concurrent.Executors
+
+          class MainActivity : AppCompatActivity() {
+
+              private val io = Executors.newSingleThreadExecutor()
+              private val adapter = ConvAdapter(
+                  onClick = { open(it) },
+                  onLongClick = { confirmDelete(it) }
+              )
+              private lateinit var banner: View
+              private lateinit var status: TextView
+              private lateinit var empty: TextView
+
+              private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                  override fun onChange(selfChange: Boolean) = load()
+              }
+
+              private val permLauncher =
+                  registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { load() }
+
+              private val roleLauncher =
+                  registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { refreshState() }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+
+                  banner = findViewById(R.id.defaultBanner)
+                  status = findViewById(R.id.shieldStatus)
+                  empty = findViewById(R.id.empty)
+                  val list = findViewById<RecyclerView>(R.id.list)
+                  list.layoutManager = LinearLayoutManager(this)
+                  list.adapter = adapter
+
+                  findViewById<Button>(R.id.makeDefault).setOnClickListener { requestDefault() }
+                  findViewById<FloatingActionButton>(R.id.fab).setOnClickListener {
+                      startActivity(Intent(this, ConversationActivity::class.java))
+                  }
+                  status.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
+
+                  Notifier.ensureChannels(this)
+                  askPermissions()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
+                  refreshState()
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  contentResolver.unregisterContentObserver(observer)
+              }
+
+              private fun askPermissions() {
+                  val perms = mutableListOf(
+                      Manifest.permission.READ_SMS,
+                      Manifest.permission.SEND_SMS,
+                      Manifest.permission.RECEIVE_SMS,
+                      Manifest.permission.READ_CONTACTS
+                  )
+                  if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+                  permLauncher.launch(perms.toTypedArray())
+              }
+
+              private fun requestDefault() {
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      val rm = getSystemService(RoleManager::class.java)
+                      if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_SMS)) {
+                          roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_SMS))
+                      }
+                  } else {
+                      @Suppress("DEPRECATION")
+                      val i = Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT)
+                          .putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, packageName)
+                      roleLauncher.launch(i)
+                  }
+              }
+
+              private fun refreshState() {
+                  banner.visibility = if (SmsRepo.isDefault(this)) View.GONE else View.VISIBLE
+                  status.text = when {
+                      !Prefs.enabled(this) -> getString(R.string.status_off)
+                      BombGuard.isActive(this) -> getString(R.string.status_active, Prefs.blockedTotal(this))
+                      else -> getString(R.string.status_on, Prefs.blockedTotal(this))
+                  }
+                  load()
+              }
+
+              private fun load() {
+                  io.execute {
+                      val items = SmsRepo.conversations(applicationContext)
+                      val names = items.associate { it.address to ContactUtil.nameFor(applicationContext, it.address) }
+                      runOnUiThread {
+                          adapter.submit(items, names)
+                          empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+                      }
+                  }
+              }
+
+              private fun open(c: Conversation) {
+                  startActivity(
+                      Intent(this, ConversationActivity::class.java)
+                          .putExtra(ConversationActivity.EXTRA_THREAD, c.threadId)
+                          .putExtra(ConversationActivity.EXTRA_ADDRESS, c.address)
+                  )
+              }
+
+              private fun confirmDelete(c: Conversation) {
+                  if (!SmsRepo.isDefault(this)) {
+                      Toast.makeText(this, R.string.need_default, Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  AlertDialog.Builder(this)
+                      .setTitle(R.string.delete_chat_title)
+                      .setMessage(ContactUtil.nameFor(this, c.address))
+                      .setPositiveButton(R.string.delete) { _, _ ->
+                          io.execute { SmsRepo.deleteThread(applicationContext, c.threadId) }
+                      }
+                      .setNegativeButton(R.string.cancel, null)
+                      .show()
+              }
+
+              override fun onCreateOptionsMenu(menu: Menu): Boolean {
+                  menuInflater.inflate(R.menu.main_menu, menu)
+                  return true
+              }
+
+              override fun onOptionsItemSelected(item: MenuItem): Boolean = when (item.itemId) {
+                  R.id.action_blocked -> {
+                      startActivity(Intent(this, BlockedActivity::class.java)); true
+                  }
+                  R.id.action_settings -> {
+                      startActivity(Intent(this, SettingsActivity::class.java)); true
+                  }
+                  else -> super.onOptionsItemSelected(item)
+              }
+          }
+
+          class ConvAdapter(
+              private val onClick: (Conversation) -> Unit,
+              private val onLongClick: (Conversation) -> Unit
+          ) : RecyclerView.Adapter<ConvAdapter.VH>() {
+
+              private var items: List<Conversation> = emptyList()
+              private var names: Map<String, String> = emptyMap()
+
+              fun submit(list: List<Conversation>, nameMap: Map<String, String>) {
+                  items = list
+                  names = nameMap
+                  notifyDataSetChanged()
+              }
+
+              class VH(v: View) : RecyclerView.ViewHolder(v) {
+                  val title: TextView = v.findViewById(R.id.title)
+                  val snippet: TextView = v.findViewById(R.id.snippet)
+                  val date: TextView = v.findViewById(R.id.date)
+              }
+
+              override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+                  VH(LayoutInflater.from(parent.context).inflate(R.layout.item_row, parent, false))
+
+              override fun getItemCount() = items.size
+
+              override fun onBindViewHolder(h: VH, position: Int) {
+                  val c = items[position]
+                  val name = names[c.address] ?: c.address
+                  h.title.text = if (c.unread > 0) "$name (${c.unread})" else name
+                  h.title.setTypeface(null, if (c.unread > 0) Typeface.BOLD else Typeface.NORMAL)
+                  h.snippet.text = c.snippet
+                  h.snippet.maxLines = 2
+                  h.date.text = DateUtils.formatSameDayTime(
+                      c.date, System.currentTimeMillis(), DateFormat.SHORT, DateFormat.SHORT
+                  )
+                  h.itemView.setOnClickListener { onClick(c) }
+                  h.itemView.setOnLongClickListener { onLongClick(c); true }
+              }
+          }
+          EOF_FILE_6
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/Notifier.kt' <<'EOF_FILE_7'
+          package com.smsshield.app
+
+          import android.Manifest
+          import android.annotation.SuppressLint
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.os.Build
+          import android.provider.ContactsContract
+          import android.net.Uri
+          import androidx.core.app.NotificationCompat
+          import androidx.core.app.NotificationManagerCompat
+          import androidx.core.content.ContextCompat
+
+          object Notifier {
+              private const val CH_MSG = "messages"
+              private const val CH_GUARD = "guard"
+              private const val BOMB_ID = 424242
+
+              fun ensureChannels(c: Context) {
+                  val nm = c.getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(
+                      NotificationChannel(CH_MSG, c.getString(R.string.ch_messages), NotificationManager.IMPORTANCE_HIGH)
+                  )
+                  nm.createNotificationChannel(
+                      NotificationChannel(CH_GUARD, c.getString(R.string.ch_guard), NotificationManager.IMPORTANCE_LOW)
+                  )
+              }
+
+              private fun canNotify(c: Context) =
+                  Build.VERSION.SDK_INT < 33 ||
+                      ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) ==
+                      PackageManager.PERMISSION_GRANTED
+
+              fun idForThread(threadId: Long): Int = (threadId % 1_000_000L).toInt() + 1
+
+              @SuppressLint("MissingPermission")
+              fun showIncoming(c: Context, address: String, body: String, threadId: Long): Int {
+                  ensureChannels(c)
+                  val id = if (threadId > 0) idForThread(threadId) else (address.hashCode() and 0x0FFFFFFF) + 2_000_000
+                  if (!canNotify(c)) return id
+
+                  val open = Intent(c, ConversationActivity::class.java)
+                      .putExtra(ConversationActivity.EXTRA_THREAD, threadId)
+                      .putExtra(ConversationActivity.EXTRA_ADDRESS, address)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                  val pi = PendingIntent.getActivity(
+                      c, id, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                  )
+                  val n = NotificationCompat.Builder(c, CH_MSG)
+                      .setSmallIcon(R.drawable.ic_stat_msg)
+                      .setContentTitle(ContactUtil.nameFor(c, address))
+                      .setContentText(body)
+                      .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                      .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                      .setPriority(NotificationCompat.PRIORITY_HIGH)
+                      .setAutoCancel(true)
+                      .setContentIntent(pi)
+                      .build()
+                  NotificationManagerCompat.from(c).notify(id, n)
+                  return id
+              }
+
+              fun cancel(c: Context, id: Int) {
+                  if (id != 0) NotificationManagerCompat.from(c).cancel(id)
+              }
+
+              @SuppressLint("MissingPermission")
+              fun bombSummary(c: Context) {
+                  ensureChannels(c)
+                  if (!canNotify(c)) return
+                  val open = Intent(c, BlockedActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  val pi = PendingIntent.getActivity(
+                      c, BOMB_ID, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                  )
+                  val n = NotificationCompat.Builder(c, CH_GUARD)
+                      .setSmallIcon(R.drawable.ic_stat_msg)
+                      .setContentTitle(c.getString(R.string.bomb_title))
+                      .setContentText(c.getString(R.string.bomb_text, Prefs.blockedTotal(c)))
+                      .setOnlyAlertOnce(true)
+                      .setSilent(true)
+                      .setContentIntent(pi)
+                      .setAutoCancel(true)
+                      .build()
+                  NotificationManagerCompat.from(c).notify(BOMB_ID, n)
+              }
+          }
+
+          object ContactUtil {
+              private val cache = HashMap<String, String>()
+
+              fun nameFor(c: Context, address: String): String {
+                  if (address.isBlank()) return address
+                  cache[address]?.let { return it }
+                  var name = address
+                  if (ContextCompat.checkSelfPermission(c, Manifest.permission.READ_CONTACTS) ==
+                      PackageManager.PERMISSION_GRANTED
+                  ) {
+                      try {
+                          val uri = Uri.withAppendedPath(
+                              ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(address)
+                          )
+                          c.contentResolver.query(
+                              uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null
+                          )?.use { if (it.moveToFirst()) name = it.getString(0) ?: address }
+                      } catch (e: Exception) {
+                      }
+                  }
+                  cache[address] = name
+                  return name
+              }
+          }
+          EOF_FILE_7
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/Prefs.kt' <<'EOF_FILE_8'
+          package com.smsshield.app
+
+          import android.content.Context
+          import android.content.SharedPreferences
+
+          /** Shield settings stored on the phone. */
+          object Prefs {
+              fun get(c: Context): SharedPreferences =
+                  c.getSharedPreferences("shield", Context.MODE_PRIVATE)
+
+              fun enabled(c: Context) = get(c).getBoolean("enabled", true)
+
+              /** Kitne OTP itne time mein aaye to bombing maana jaye. */
+              fun threshold(c: Context) = get(c).getInt("threshold", 4).coerceAtLeast(2)
+
+              /** Time window minutes mein (default 2). */
+              fun windowMinutes(c: Context) = get(c).getInt("window_min", 2).coerceAtLeast(1)
+
+              fun whitelistRaw(c: Context): String = get(c).getString("whitelist", "") ?: ""
+
+              fun whitelist(c: Context): List<String> =
+                  whitelistRaw(c).split(',', '\n')
+                      .map { it.trim().lowercase() }
+                      .filter { it.isNotEmpty() }
+
+              fun blockedTotal(c: Context) = get(c).getInt("blocked_total", 0)
+
+              fun addBlocked(c: Context, n: Int) {
+                  get(c).edit().putInt("blocked_total", blockedTotal(c) + n).apply()
+              }
+
+              fun save(c: Context, enabled: Boolean, threshold: Int, windowMin: Int, whitelist: String) {
+                  get(c).edit()
+                      .putBoolean("enabled", enabled)
+                      .putInt("threshold", threshold.coerceAtLeast(2))
+                      .putInt("window_min", windowMin.coerceAtLeast(1))
+                      .putString("whitelist", whitelist)
+                      .apply()
+              }
+          }
+          EOF_FILE_8
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/Receivers.kt' <<'EOF_FILE_9'
+          package com.smsshield.app
+
+          import android.app.Activity
+          import android.app.Service
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.IBinder
+          import android.provider.Telephony
+          import android.telephony.TelephonyManager
+
+          /** Har incoming SMS yahan aata hai (sirf jab yeh app default SMS app ho). */
+          class SmsReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  if (intent.action != Telephony.Sms.Intents.SMS_DELIVER_ACTION) return
+                  val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
+                  if (parts.isEmpty()) return
+
+                  val first = parts[0]
+                  val address = first.displayOriginatingAddress ?: first.originatingAddress ?: ""
+                  val body = parts.joinToString("") { it.displayMessageBody ?: it.messageBody ?: "" }
+                  val sentAt = first.timestampMillis
+                  val subId = intent.getIntExtra("subscription", -1)
+
+                  val app = context.applicationContext
+                  val pending = goAsync()
+                  Thread {
+                      try {
+                          IncomingHandler.handle(app, address, body, sentAt, subId)
+                      } finally {
+                          pending.finish()
+                      }
+                  }.start()
+              }
+          }
+
+          /** MMS receiver: default SMS app banne ke liye zaroori hai. MMS abhi support nahi hai. */
+          class MmsReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  // MMS download/parse is version mein nahi hai.
+              }
+          }
+
+          /** Bheje gaye SMS ka status (Sent / Failed) update karta hai. */
+          class SentReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  val uri = intent.getStringExtra("uri")?.let { Uri.parse(it) } ?: return
+                  if (resultCode != Activity.RESULT_OK) {
+                      SmsRepo.setType(context, uri, Telephony.Sms.MESSAGE_TYPE_FAILED)
+                  } else if (intent.getBooleanExtra("last", true)) {
+                      SmsRepo.setType(context, uri, Telephony.Sms.MESSAGE_TYPE_SENT)
+                  }
+              }
+          }
+
+          /** Call aane par "message se reply" wala feature. */
+          class HeadlessSmsSendService : Service() {
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  val text = intent?.getStringExtra(Intent.EXTRA_TEXT)
+                  val addr = intent?.data?.schemeSpecificPart?.substringBefore('?')
+                  if (intent?.action == TelephonyManager.ACTION_RESPOND_VIA_MESSAGE &&
+                      !text.isNullOrBlank() && !addr.isNullOrBlank()
+                  ) {
+                      Thread {
+                          SmsSender.send(applicationContext, addr, text)
+                          stopSelf(startId)
+                      }.start()
+                  } else {
+                      stopSelf(startId)
+                  }
+                  return START_NOT_STICKY
+              }
+          }
+          EOF_FILE_9
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/SettingsActivity.kt' <<'EOF_FILE_10'
+          package com.smsshield.app
+
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.os.Bundle
+          import android.text.format.DateUtils
+          import android.view.LayoutInflater
+          import android.view.Menu
+          import android.view.MenuItem
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.recyclerview.widget.LinearLayoutManager
+          import androidx.recyclerview.widget.RecyclerView
+          import com.google.android.material.materialswitch.MaterialSwitch
+
+          class SettingsActivity : AppCompatActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_settings)
+                  supportActionBar?.setDisplayHomeAsUpEnabled(true)
+                  setTitle(R.string.settings)
+
+                  val enabled = findViewById<MaterialSwitch>(R.id.enabled)
+                  val threshold = findViewById<EditText>(R.id.threshold)
+                  val window = findViewById<EditText>(R.id.window)
+                  val whitelist = findViewById<EditText>(R.id.whitelist)
+
+                  enabled.isChecked = Prefs.enabled(this)
+                  threshold.setText(Prefs.threshold(this).toString())
+                  window.setText(Prefs.windowMinutes(this).toString())
+                  whitelist.setText(Prefs.whitelistRaw(this))
+
+                  findViewById<Button>(R.id.save).setOnClickListener {
+                      Prefs.save(
+                          this,
+                          enabled.isChecked,
+                          threshold.text.toString().toIntOrNull() ?: 4,
+                          window.text.toString().toIntOrNull() ?: 2,
+                          whitelist.text.toString()
+                      )
+                      Toast.makeText(this, R.string.saved, Toast.LENGTH_SHORT).show()
+                      finish()
+                  }
+              }
+
+              override fun onOptionsItemSelected(item: MenuItem): Boolean {
+                  if (item.itemId == android.R.id.home) {
+                      finish(); return true
+                  }
+                  return super.onOptionsItemSelected(item)
+              }
+          }
+
+          /** Delete kiye gaye OTP ki list. Tap karke text copy kar sakte ho. */
+          class BlockedActivity : AppCompatActivity() {
+              private val adapter = BlockedAdapter { e ->
+                  val cm = getSystemService(ClipboardManager::class.java)
+                  cm.setPrimaryClip(ClipData.newPlainText("sms", e.body))
+                  Toast.makeText(this, R.string.copied, Toast.LENGTH_SHORT).show()
+              }
+              private lateinit var empty: TextView
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_blocked)
+                  supportActionBar?.setDisplayHomeAsUpEnabled(true)
+                  setTitle(R.string.blocked_title)
+                  empty = findViewById(R.id.empty)
+                  val list = findViewById<RecyclerView>(R.id.list)
+                  list.layoutManager = LinearLayoutManager(this)
+                  list.adapter = adapter
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  refresh()
+              }
+
+              private fun refresh() {
+                  val items = BlockedLog.all(this)
+                  adapter.submit(items)
+                  empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+              }
+
+              override fun onCreateOptionsMenu(menu: Menu): Boolean {
+                  menuInflater.inflate(R.menu.blocked_menu, menu)
+                  return true
+              }
+
+              override fun onOptionsItemSelected(item: MenuItem): Boolean = when (item.itemId) {
+                  android.R.id.home -> {
+                      finish(); true
+                  }
+                  R.id.action_clear -> {
+                      BlockedLog.clear(this); refresh(); true
+                  }
+                  else -> super.onOptionsItemSelected(item)
+              }
+          }
+
+          class BlockedAdapter(private val onClick: (BlockedLog.Entry) -> Unit) :
+              RecyclerView.Adapter<BlockedAdapter.VH>() {
+
+              private var items: List<BlockedLog.Entry> = emptyList()
+
+              fun submit(list: List<BlockedLog.Entry>) {
+                  items = list
+                  notifyDataSetChanged()
+              }
+
+              class VH(v: View) : RecyclerView.ViewHolder(v) {
+                  val title: TextView = v.findViewById(R.id.title)
+                  val snippet: TextView = v.findViewById(R.id.snippet)
+                  val date: TextView = v.findViewById(R.id.date)
+              }
+
+              override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+                  VH(LayoutInflater.from(parent.context).inflate(R.layout.item_row, parent, false))
+
+              override fun getItemCount() = items.size
+
+              override fun onBindViewHolder(h: VH, position: Int) {
+                  val e = items[position]
+                  h.title.text = e.address
+                  h.snippet.text = e.body
+                  h.snippet.maxLines = 6
+                  h.date.text = DateUtils.getRelativeTimeSpanString(e.time)
+                  h.itemView.setOnClickListener { onClick(e) }
+              }
+          }
+          EOF_FILE_10
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/SmsRepo.kt' <<'EOF_FILE_11'
+          package com.smsshield.app
+
+          import android.content.ContentValues
+          import android.content.Context
+          import android.net.Uri
+          import android.provider.Telephony
+
+          data class Conversation(
+              val threadId: Long,
+              val address: String,
+              val snippet: String,
+              val date: Long,
+              val unread: Int
+          )
+
+          data class Msg(
+              val id: Long,
+              val body: String,
+              val date: Long,
+              val type: Int
+          )
+
+          /** Phone ke SMS database (Telephony provider) se padhna / likhna. */
+          object SmsRepo {
+
+              fun isDefault(c: Context): Boolean =
+                  Telephony.Sms.getDefaultSmsPackage(c) == c.packageName
+
+              fun conversations(c: Context): List<Conversation> {
+                  val map = LinkedHashMap<Long, Conversation>()
+                  val unread = HashMap<Long, Int>()
+                  try {
+                      c.contentResolver.query(
+                          Telephony.Sms.CONTENT_URI,
+                          arrayOf(
+                              Telephony.Sms.THREAD_ID,
+                              Telephony.Sms.ADDRESS,
+                              Telephony.Sms.BODY,
+                              Telephony.Sms.DATE,
+                              Telephony.Sms.READ,
+                              Telephony.Sms.TYPE
+                          ),
+                          null, null, "${Telephony.Sms.DATE} DESC"
+                      )?.use { cur ->
+                          while (cur.moveToNext()) {
+                              val t = cur.getLong(0)
+                              if (cur.getInt(4) == 0 && cur.getInt(5) == Telephony.Sms.MESSAGE_TYPE_INBOX) {
+                                  unread[t] = (unread[t] ?: 0) + 1
+                              }
+                              if (!map.containsKey(t)) {
+                                  map[t] = Conversation(
+                                      threadId = t,
+                                      address = cur.getString(1) ?: "",
+                                      snippet = cur.getString(2) ?: "",
+                                      date = cur.getLong(3),
+                                      unread = 0
+                                  )
+                              }
+                          }
+                      }
+                  } catch (e: SecurityException) {
+                      return emptyList()
+                  }
+                  return map.values.map { it.copy(unread = unread[it.threadId] ?: 0) }
+              }
+
+              fun messages(c: Context, threadId: Long): List<Msg> {
+                  val out = ArrayList<Msg>()
+                  try {
+                      c.contentResolver.query(
+                          Telephony.Sms.CONTENT_URI,
+                          arrayOf(Telephony.Sms._ID, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE),
+                          "${Telephony.Sms.THREAD_ID} = ?", arrayOf(threadId.toString()),
+                          "${Telephony.Sms.DATE} ASC"
+                      )?.use { cur ->
+                          while (cur.moveToNext()) {
+                              out.add(Msg(cur.getLong(0), cur.getString(1) ?: "", cur.getLong(2), cur.getInt(3)))
+                          }
+                      }
+                  } catch (e: SecurityException) {
+                      // permission nahi hai
+                  }
+                  return out
+              }
+
+              fun insertInbox(c: Context, address: String, body: String, sentAt: Long, now: Long, subId: Int): Uri? {
+                  val v = ContentValues().apply {
+                      put(Telephony.Sms.ADDRESS, address)
+                      put(Telephony.Sms.BODY, body)
+                      put(Telephony.Sms.DATE, now)
+                      put(Telephony.Sms.DATE_SENT, sentAt)
+                      put(Telephony.Sms.READ, 0)
+                      put(Telephony.Sms.SEEN, 0)
+                      put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX)
+                      if (subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
+                  }
+                  return try {
+                      c.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, v)
+                  } catch (e: Exception) {
+                      null
+                  }
+              }
+
+              fun insertOutbox(c: Context, address: String, body: String): Uri? {
+                  val v = ContentValues().apply {
+                      put(Telephony.Sms.ADDRESS, address)
+                      put(Telephony.Sms.BODY, body)
+                      put(Telephony.Sms.DATE, System.currentTimeMillis())
+                      put(Telephony.Sms.READ, 1)
+                      put(Telephony.Sms.SEEN, 1)
+                      put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_OUTBOX)
+                  }
+                  return try {
+                      c.contentResolver.insert(Telephony.Sms.Outbox.CONTENT_URI, v)
+                  } catch (e: Exception) {
+                      null
+                  }
+              }
+
+              fun setType(c: Context, uri: Uri, type: Int) {
+                  try {
+                      c.contentResolver.update(uri, ContentValues().apply { put(Telephony.Sms.TYPE, type) }, null, null)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              fun threadIdOf(c: Context, uri: Uri?): Long {
+                  if (uri == null) return -1
+                  return try {
+                      c.contentResolver.query(uri, arrayOf(Telephony.Sms.THREAD_ID), null, null, null)?.use {
+                          if (it.moveToFirst()) it.getLong(0) else -1L
+                      } ?: -1L
+                  } catch (e: Exception) {
+                      -1L
+                  }
+              }
+
+              fun delete(c: Context, uri: Uri) {
+                  try {
+                      c.contentResolver.delete(uri, null, null)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              fun markRead(c: Context, threadId: Long) {
+                  try {
+                      c.contentResolver.update(
+                          Telephony.Sms.CONTENT_URI,
+                          ContentValues().apply {
+                              put(Telephony.Sms.READ, 1)
+                              put(Telephony.Sms.SEEN, 1)
+                          },
+                          "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.READ} = 0",
+                          arrayOf(threadId.toString())
+                      )
+                  } catch (e: Exception) {
+                  }
+              }
+
+              fun deleteThread(c: Context, threadId: Long) {
+                  try {
+                      c.contentResolver.delete(
+                          Uri.withAppendedPath(Telephony.Sms.Conversations.CONTENT_URI, threadId.toString()),
+                          null, null
+                      )
+                  } catch (e: Exception) {
+                  }
+              }
+          }
+          EOF_FILE_11
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/SmsSender.kt' <<'EOF_FILE_12'
+          package com.smsshield.app
+
+          import android.app.PendingIntent
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Build
+          import android.provider.Telephony
+          import android.telephony.SmsManager
+
+          object SmsSender {
+
+              @Suppress("DEPRECATION")
+              private fun manager(c: Context): SmsManager =
+                  if (Build.VERSION.SDK_INT >= 31) c.getSystemService(SmsManager::class.java)
+                  else SmsManager.getDefault()
+
+              /** address mein comma se kai number ho sakte hain. */
+              fun send(c: Context, address: String, body: String) {
+                  address.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }.forEach { to ->
+                      sendOne(c, to, body)
+                  }
+              }
+
+              private fun sendOne(c: Context, to: String, body: String) {
+                  val uri = SmsRepo.insertOutbox(c, to, body)
+                  try {
+                      val sm = manager(c)
+                      val parts = sm.divideMessage(body)
+                      val sentIntents = ArrayList<PendingIntent>()
+                      parts.forEachIndexed { i, _ ->
+                          val it = Intent(c, SentReceiver::class.java)
+                              .setAction("com.smsshield.app.SENT")
+                              .putExtra("uri", uri?.toString())
+                              .putExtra("last", i == parts.size - 1)
+                          val req = ((uri?.hashCode() ?: to.hashCode()) * 31) + i
+                          sentIntents.add(
+                              PendingIntent.getBroadcast(
+                                  c, req, it,
+                                  PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                              )
+                          )
+                      }
+                      sm.sendMultipartTextMessage(to, null, parts, sentIntents, null)
+                  } catch (e: Exception) {
+                      uri?.let { SmsRepo.setType(c, it, Telephony.Sms.MESSAGE_TYPE_FAILED) }
+                  }
+              }
+          }
+          EOF_FILE_12
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_add.xml' <<'EOF_FILE_13'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:tint="?attr/colorOnPrimaryContainer"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
+          </vector>
+          EOF_FILE_13
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_launcher_foreground.xml' <<'EOF_FILE_14'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <group
+                  android:scaleX="2"
+                  android:scaleY="2"
+                  android:translateX="30"
+                  android:translateY="30">
+                  <path
+                      android:fillColor="#FFFFFFFF"
+                      android:pathData="M12,1L3,5v6c0,5.55 3.84,10.74 9,12 5.16,-1.26 9,-6.45 9,-12V5l-9,-4z" />
+                  <path
+                      android:fillColor="#FF1E6FD9"
+                      android:pathData="M10,17l-4,-4 1.41,-1.41L10,14.17l6.59,-6.59L18,9l-8,8z" />
+              </group>
+          </vector>
+          EOF_FILE_14
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_stat_msg.xml' <<'EOF_FILE_15'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M12,1L3,5v6c0,5.55 3.84,10.74 9,12 5.16,-1.26 9,-6.45 9,-12V5l-9,-4z" />
+          </vector>
+          EOF_FILE_15
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/activity_blocked.xml' <<'EOF_FILE_16'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent">
+
+              <androidx.recyclerview.widget.RecyclerView
+                  android:id="@+id/list"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent" />
+
+              <TextView
+                  android:id="@+id/empty"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="center"
+                  android:padding="24dp"
+                  android:text="@string/blocked_empty"
+                  android:visibility="gone" />
+          </FrameLayout>
+          EOF_FILE_16
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/activity_conversation.xml' <<'EOF_FILE_17'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:orientation="vertical">
+
+              <EditText
+                  android:id="@+id/number"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_margin="8dp"
+                  android:autofillHints="phone"
+                  android:hint="@string/number_hint"
+                  android:inputType="phone"
+                  android:visibility="gone" />
+
+              <androidx.recyclerview.widget.RecyclerView
+                  android:id="@+id/messages"
+                  android:layout_width="match_parent"
+                  android:layout_height="0dp"
+                  android:layout_weight="1"
+                  android:clipToPadding="false"
+                  android:padding="8dp" />
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal"
+                  android:padding="8dp">
+
+                  <EditText
+                      android:id="@+id/input"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:hint="@string/message_hint"
+                      android:importantForAutofill="no"
+                      android:inputType="textMultiLine|textCapSentences"
+                      android:maxLines="5" />
+
+                  <Button
+                      android:id="@+id/send"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="8dp"
+                      android:text="@string/send" />
+              </LinearLayout>
+          </LinearLayout>
+          EOF_FILE_17
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/activity_main.xml' <<'EOF_FILE_18'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:orientation="vertical">
+
+              <LinearLayout
+                  android:id="@+id/defaultBanner"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:background="?attr/colorSecondaryContainer"
+                  android:orientation="vertical"
+                  android:padding="16dp"
+                  android:visibility="gone">
+
+                  <TextView
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:text="@string/not_default"
+                      android:textColor="?attr/colorOnSecondaryContainer" />
+
+                  <Button
+                      android:id="@+id/makeDefault"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="8dp"
+                      android:text="@string/make_default" />
+              </LinearLayout>
+
+              <TextView
+                  android:id="@+id/shieldStatus"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:background="?attr/colorSurfaceVariant"
+                  android:padding="12dp"
+                  android:textColor="?attr/colorOnSurfaceVariant" />
+
+              <FrameLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="0dp"
+                  android:layout_weight="1">
+
+                  <androidx.recyclerview.widget.RecyclerView
+                      android:id="@+id/list"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent"
+                      android:clipToPadding="false"
+                      android:paddingBottom="88dp" />
+
+                  <TextView
+                      android:id="@+id/empty"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_gravity="center"
+                      android:text="@string/no_messages"
+                      android:visibility="gone" />
+
+                  <com.google.android.material.floatingactionbutton.FloatingActionButton
+                      android:id="@+id/fab"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_gravity="bottom|end"
+                      android:layout_margin="16dp"
+                      android:contentDescription="@string/new_message"
+                      android:src="@drawable/ic_add" />
+              </FrameLayout>
+          </LinearLayout>
+          EOF_FILE_18
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/activity_settings.xml' <<'EOF_FILE_19'
+          <?xml version="1.0" encoding="utf-8"?>
+          <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:orientation="vertical"
+                  android:padding="16dp">
+
+                  <com.google.android.material.materialswitch.MaterialSwitch
+                      android:id="@+id/enabled"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:text="@string/shield_enabled" />
+
+                  <TextView
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="16dp"
+                      android:text="@string/threshold_label" />
+
+                  <EditText
+                      android:id="@+id/threshold"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:importantForAutofill="no"
+                      android:inputType="number" />
+
+                  <TextView
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="12dp"
+                      android:text="@string/window_label" />
+
+                  <EditText
+                      android:id="@+id/window"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:importantForAutofill="no"
+                      android:inputType="number" />
+
+                  <TextView
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="12dp"
+                      android:text="@string/whitelist_label" />
+
+                  <EditText
+                      android:id="@+id/whitelist"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:hint="@string/whitelist_hint"
+                      android:importantForAutofill="no"
+                      android:inputType="textMultiLine" />
+
+                  <Button
+                      android:id="@+id/save"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="16dp"
+                      android:text="@string/save" />
+
+                  <TextView
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="16dp"
+                      android:alpha="0.8"
+                      android:text="@string/settings_help" />
+              </LinearLayout>
+          </ScrollView>
+          EOF_FILE_19
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/item_message.xml' <<'EOF_FILE_20'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:paddingVertical="3dp">
+
+              <LinearLayout
+                  android:id="@+id/bubble"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:orientation="vertical"
+                  android:paddingHorizontal="12dp"
+                  android:paddingVertical="8dp">
+
+                  <TextView
+                      android:id="@+id/body"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:autoLink="web|phone"
+                      android:textIsSelectable="true"
+                      android:textSize="16sp" />
+
+                  <TextView
+                      android:id="@+id/meta"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="2dp"
+                      android:alpha="0.7"
+                      android:textSize="11sp" />
+              </LinearLayout>
+          </FrameLayout>
+          EOF_FILE_20
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/item_row.xml' <<'EOF_FILE_21'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:background="?attr/selectableItemBackground"
+              android:orientation="vertical"
+              android:paddingHorizontal="16dp"
+              android:paddingVertical="12dp">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:orientation="horizontal">
+
+                  <TextView
+                      android:id="@+id/title"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:ellipsize="end"
+                      android:maxLines="1"
+                      android:textAppearance="?attr/textAppearanceTitleMedium" />
+
+                  <TextView
+                      android:id="@+id/date"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="8dp"
+                      android:textAppearance="?attr/textAppearanceBodySmall" />
+              </LinearLayout>
+
+              <TextView
+                  android:id="@+id/snippet"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="2dp"
+                  android:ellipsize="end"
+                  android:maxLines="2"
+                  android:textAppearance="?attr/textAppearanceBodyMedium" />
+          </LinearLayout>
+          EOF_FILE_21
+          mkdir -p 'app/src/main/res/menu'
+          cat > 'app/src/main/res/menu/blocked_menu.xml' <<'EOF_FILE_22'
+          <?xml version="1.0" encoding="utf-8"?>
+          <menu xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto">
+              <item
+                  android:id="@+id/action_clear"
+                  android:title="@string/clear"
+                  app:showAsAction="ifRoom" />
+          </menu>
+          EOF_FILE_22
+          mkdir -p 'app/src/main/res/menu'
+          cat > 'app/src/main/res/menu/main_menu.xml' <<'EOF_FILE_23'
+          <?xml version="1.0" encoding="utf-8"?>
+          <menu xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto">
+              <item
+                  android:id="@+id/action_blocked"
+                  android:title="@string/blocked_title"
+                  app:showAsAction="never" />
+              <item
+                  android:id="@+id/action_settings"
+                  android:title="@string/settings"
+                  app:showAsAction="never" />
+          </menu>
+          EOF_FILE_23
+          mkdir -p 'app/src/main/res/mipmap-anydpi-v26'
+          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml' <<'EOF_FILE_24'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/icon_bg" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+          </adaptive-icon>
+          EOF_FILE_24
+          mkdir -p 'app/src/main/res/values'
+          cat > 'app/src/main/res/values/colors.xml' <<'EOF_FILE_25'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="brand">#1E6FD9</color>
+              <color name="icon_bg">#1E6FD9</color>
+          </resources>
+          EOF_FILE_25
+          mkdir -p 'app/src/main/res/values'
+          cat > 'app/src/main/res/values/strings.xml' <<'EOF_FILE_26'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">SMS Shield</string>
+              <string name="ch_messages">Messages</string>
+              <string name="ch_guard">SMS bomber shield</string>
+
+              <string name="not_default">SMS bomber se bachne ke liye is app ko Default SMS app banana zaroori hai. Aapke saare purane messages yahin dikhenge.</string>
+              <string name="make_default">Default SMS app banao</string>
+              <string name="need_default">Pehle is app ko Default SMS app banao</string>
+
+              <string name="status_on">🛡 Bomber shield ON · ab tak %1$d OTP delete kiye · settings ke liye tap karo</string>
+              <string name="status_active">⚠ SMS bombing chal rahi hai, OTP auto-delete ho rahe hain (%1$d)</string>
+              <string name="status_off">Bomber shield OFF · chalu karne ke liye tap karo</string>
+
+              <string name="bomb_title">SMS bombing roki gayi</string>
+              <string name="bomb_text">%1$d bomber OTP delete kiye gaye. Dekhne ke liye tap karo.</string>
+
+              <string name="no_messages">Koi message nahi</string>
+              <string name="new_message">Naya message</string>
+              <string name="number_hint">Mobile number</string>
+              <string name="message_hint">Message likho</string>
+              <string name="send">Bhejo</string>
+              <string name="enter_number">Number likho</string>
+              <string name="sending">Bhej rahe hain…</string>
+              <string name="failed">Nahi gaya ✗</string>
+
+              <string name="delete_chat_title">Yeh chat delete karein?</string>
+              <string name="delete">Delete</string>
+              <string name="cancel">Cancel</string>
+
+              <string name="settings">Shield settings</string>
+              <string name="blocked_title">Delete hue OTP</string>
+              <string name="blocked_empty">Abhi tak koi bomber OTP delete nahi hua</string>
+              <string name="clear">Saaf karo</string>
+              <string name="copied">Message copy ho gaya</string>
+
+              <string name="shield_enabled">Bomber shield chalu</string>
+              <string name="threshold_label">Kitne OTP aane par bombing maanein</string>
+              <string name="window_label">Kitne minute ke andar</string>
+              <string name="whitelist_label">Kabhi delete na ho (sender ya shabd, comma se alag)</string>
+              <string name="whitelist_hint">jaise: HDFCBK, SBIINB, Paytm</string>
+              <string name="save">Save karo</string>
+              <string name="saved">Save ho gaya</string>
+              <string name="settings_help">Default: 2 minute mein 4 ya zyada OTP aaye to bombing maani jayegi. Us waqt ke saare OTP delete ho jayenge, aur jab tak OTP aate rahenge woh inbox mein nahi aayenge. Normal messages par koi asar nahi. Delete hue OTP \"Delete hue OTP\" screen par dikhte rehte hain, taaki galti se koi asli OTP gaya ho to wahan se copy kar sako.</string>
+          </resources>
+          EOF_FILE_26
+          mkdir -p 'app/src/main/res/values'
+          cat > 'app/src/main/res/values/themes.xml' <<'EOF_FILE_27'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.SmsShield" parent="Theme.Material3.DayNight">
+                  <item name="colorPrimary">@color/brand</item>
+              </style>
+          </resources>
+          EOF_FILE_27
+          mkdir -p '.'
+          cat > 'build.gradle.kts' <<'EOF_FILE_28'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF_FILE_28
+          mkdir -p '.'
+          cat > 'gradle.properties' <<'EOF_FILE_29'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          EOF_FILE_29
+          mkdir -p '.'
+          cat > 'settings.gradle.kts' <<'EOF_FILE_30'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "SmsShield"
+          include(":app")
+          EOF_FILE_30
+      - name: Build APK
         working-directory: SmsShield
-        run: chmod +x gradlew && ./gradlew assembleDebug
+        run: gradle assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: SmsShield-apk
