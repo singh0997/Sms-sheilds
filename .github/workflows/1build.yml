@@ -1,0 +1,3705 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      KS_PASS: ${{ secrets.KS_PASS || 'smsshield-build' }}
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+      - name: Create project files
+        run: |
+          mkdir -p SmsShield && cd SmsShield
+          mkdir -p 'app'
+          cat > 'app/build.gradle.kts' <<'EOF_FILE_0'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.smsshield.app"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.smsshield.app"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 2
+                  versionName = "2.0"
+              }
+
+              signingConfigs {
+                  create("release") {
+                      storeFile = file(System.getenv("KS_FILE") ?: "release.jks")
+                      storePassword = System.getenv("KS_PASS") ?: ""
+                      keyAlias = "smsshield"
+                      keyPassword = System.getenv("KS_PASS") ?: ""
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = true
+                      isShrinkResources = true
+                      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+                      signingConfig = signingConfigs.getByName("release")
+                  }
+              }
+
+              lint {
+                  checkReleaseBuilds = false
+                  abortOnError = false
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("com.google.android.material:material:1.12.0")
+              implementation("androidx.recyclerview:recyclerview:1.3.2")
+          }
+          EOF_FILE_0
+          mkdir -p 'app'
+          cat > 'app/proguard-rules.pro' <<'EOF_FILE_1'
+          # Custom view used from XML layouts
+          -keep class com.smsshield.app.ShieldView { <init>(...); }
+          EOF_FILE_1
+          mkdir -p 'app/src/main'
+          cat > 'app/src/main/AndroidManifest.xml' <<'EOF_FILE_2'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-feature android:name="android.hardware.telephony" android:required="false" />
+
+              <uses-permission android:name="android.permission.READ_SMS" />
+              <uses-permission android:name="android.permission.SEND_SMS" />
+              <uses-permission android:name="android.permission.RECEIVE_SMS" />
+              <uses-permission android:name="android.permission.RECEIVE_MMS" />
+              <uses-permission android:name="android.permission.RECEIVE_WAP_PUSH" />
+              <uses-permission android:name="android.permission.READ_CONTACTS" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.SmsShield">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <activity
+                      android:name=".IntroActivity"
+                      android:exported="false"
+                      android:theme="@style/Theme.SmsShield.Intro" />
+
+                  <activity
+                      android:name=".ConversationActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND" />
+                          <action android:name="android.intent.action.SENDTO" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="sms" />
+                          <data android:scheme="smsto" />
+                          <data android:scheme="mms" />
+                          <data android:scheme="mmsto" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="sms" />
+                          <data android:scheme="smsto" />
+                      </intent-filter>
+                  </activity>
+
+                  <activity android:name=".SettingsActivity" android:exported="false" />
+                  <activity android:name=".BlockedActivity" android:exported="false" />
+
+                  <!-- Full mode: har incoming SMS -->
+                  <receiver
+                      android:name=".SmsReceiver"
+                      android:exported="true"
+                      android:permission="android.permission.BROADCAST_SMS">
+                      <intent-filter>
+                          <action android:name="android.provider.Telephony.SMS_DELIVER" />
+                      </intent-filter>
+                  </receiver>
+
+                  <receiver
+                      android:name=".MmsReceiver"
+                      android:exported="true"
+                      android:permission="android.permission.BROADCAST_WAP_PUSH">
+                      <intent-filter>
+                          <action android:name="android.provider.Telephony.WAP_PUSH_DELIVER" />
+                          <data android:mimeType="application/vnd.wap.mms-message" />
+                      </intent-filter>
+                  </receiver>
+
+                  <receiver android:name=".SentReceiver" android:exported="false" />
+                  <receiver android:name=".ReplyReceiver" android:exported="false" />
+
+                  <service
+                      android:name=".HeadlessSmsSendService"
+                      android:exported="true"
+                      android:permission="android.permission.SEND_RESPOND_VIA_MESSAGE">
+                      <intent-filter>
+                          <action android:name="android.intent.action.RESPOND_VIA_MESSAGE" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:scheme="sms" />
+                          <data android:scheme="smsto" />
+                          <data android:scheme="mms" />
+                          <data android:scheme="mmsto" />
+                      </intent-filter>
+                  </service>
+
+                  <!-- Lite mode: notification access -->
+                  <service
+                      android:name=".ShieldListener"
+                      android:exported="true"
+                      android:label="@string/app_name"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService" />
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOF_FILE_2
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/BlockedLog.kt' <<'EOF_FILE_3'
+          package com.smsshield.app
+
+          import android.content.Context
+          import org.json.JSONArray
+          import org.json.JSONObject
+
+          /** Roke gaye OTP ki copy (last 200), taaki galti se gaya asli OTP wapas mil sake. */
+          object BlockedLog {
+              data class Entry(val address: String, val body: String, val time: Long, val mode: String)
+
+              private const val KEY = "blocked_log"
+              private const val MAX = 200
+
+              @Synchronized
+              fun add(c: Context, address: String, body: String, time: Long, mode: String) {
+                  val list = all(c).toMutableList()
+                  list.add(0, Entry(address, body, time, mode))
+                  write(c, list.take(MAX))
+              }
+
+              fun all(c: Context): List<Entry> {
+                  val raw = Prefs.get(c).getString(KEY, "[]") ?: "[]"
+                  return try {
+                      val arr = JSONArray(raw)
+                      (0 until arr.length()).map { i ->
+                          val o = arr.getJSONObject(i)
+                          Entry(o.optString("a"), o.optString("b"), o.optLong("t"), o.optString("m", BombGuard.FULL))
+                      }
+                  } catch (e: Exception) {
+                      emptyList()
+                  }
+              }
+
+              @Synchronized
+              fun clear(c: Context) = write(c, emptyList())
+
+              private fun write(c: Context, list: List<Entry>) {
+                  val arr = JSONArray()
+                  list.forEach {
+                      arr.put(JSONObject().put("a", it.address).put("b", it.body).put("t", it.time).put("m", it.mode))
+                  }
+                  Prefs.get(c).edit().putString(KEY, arr.toString()).apply()
+              }
+          }
+          EOF_FILE_3
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/BombGuard.kt' <<'EOF_FILE_4'
+          package com.smsshield.app
+
+          import android.content.Context
+          import org.json.JSONArray
+          import org.json.JSONObject
+
+          /**
+           * SMS bomber detection, dono mode ke liye.
+           *
+           * Rule: [Prefs.windowMinutes] minute ke andar [Prefs.threshold] ya zyada OTP jaise
+           * messages aayein to bombing maana jata hai. Tab:
+           *  - pehle aaye OTP hataye jaate hain (Full: SMS delete, Lite: notification hatao)
+           *  - jab tak OTP aate rahein, naye OTP bhi turant hataye jaate hain
+           * Normal messages aur whitelist wale kabhi nahi chhue jaate.
+           *
+           * [store] = "full" ya "lite", dono ka hisaab alag rehta hai.
+           */
+          object BombGuard {
+              const val FULL = "full"
+              const val LITE = "lite"
+
+              private val keyword = Regex(
+                  "(?i)(otp|one[\\s-]?time|verification|verify|passcode|security code|login code|\\bcode\\b|\\bpin\\b|ओटीपी|सत्यापन|कोड)"
+              )
+              private val digits = Regex("(?<!\\d)\\d{4,8}(?!\\d)")
+
+              fun isOtpLike(body: String): Boolean =
+                  keyword.containsMatchIn(body) && digits.containsMatchIn(body)
+
+              fun isWhitelisted(c: Context, address: String, body: String): Boolean {
+                  val a = address.lowercase()
+                  val b = body.lowercase()
+                  return Prefs.whitelist(c).any { a.contains(it) || b.contains(it) }
+              }
+
+              /** ref = SMS ka uri (Full) ya notification key (Lite). */
+              data class Recent(
+                  val time: Long,
+                  val ref: String?,
+                  val notifId: Int,
+                  val address: String,
+                  val body: String
+              )
+
+              class Decision(val countable: Boolean, val drop: Boolean, val toDelete: List<Recent>)
+
+              @Synchronized
+              fun decide(c: Context, store: String, address: String, body: String, now: Long): Decision {
+                  if (!Prefs.enabled(c) || !isOtpLike(body) || isWhitelisted(c, address, body)) {
+                      return Decision(countable = false, drop = false, toDelete = emptyList())
+                  }
+                  val windowMs = Prefs.windowMinutes(c) * 60_000L
+                  val sp = Prefs.get(c)
+                  val recent = load(c, store).filter { now - it.time <= windowMs }
+                  val bombUntil = sp.getLong("bomb_until_$store", 0L)
+
+                  if (now < bombUntil || recent.size + 1 >= Prefs.threshold(c)) {
+                      sp.edit().putLong("bomb_until_$store", now + windowMs).apply()
+                      save(c, store, emptyList())
+                      return Decision(countable = true, drop = true, toDelete = recent)
+                  }
+                  save(c, store, recent)
+                  return Decision(countable = true, drop = false, toDelete = emptyList())
+              }
+
+              @Synchronized
+              fun record(c: Context, store: String, r: Recent) {
+                  save(c, store, load(c, store) + r)
+              }
+
+              fun isActive(c: Context): Boolean {
+                  val now = System.currentTimeMillis()
+                  val sp = Prefs.get(c)
+                  return now < sp.getLong("bomb_until_$FULL", 0L) || now < sp.getLong("bomb_until_$LITE", 0L)
+              }
+
+              private fun load(c: Context, store: String): List<Recent> {
+                  val raw = Prefs.get(c).getString("recent_$store", "[]") ?: "[]"
+                  return try {
+                      val arr = JSONArray(raw)
+                      (0 until arr.length()).map { i ->
+                          val o = arr.getJSONObject(i)
+                          Recent(
+                              time = o.getLong("t"),
+                              ref = if (o.has("r")) o.getString("r") else null,
+                              notifId = o.optInt("n", 0),
+                              address = o.optString("a", ""),
+                              body = o.optString("b", "")
+                          )
+                      }
+                  } catch (e: Exception) {
+                      emptyList()
+                  }
+              }
+
+              private fun save(c: Context, store: String, list: List<Recent>) {
+                  val arr = JSONArray()
+                  list.takeLast(50).forEach { r ->
+                      val o = JSONObject()
+                          .put("t", r.time)
+                          .put("n", r.notifId)
+                          .put("a", r.address)
+                          .put("b", r.body)
+                      if (r.ref != null) o.put("r", r.ref)
+                      arr.put(o)
+                  }
+                  Prefs.get(c).edit().putString("recent_$store", arr.toString()).apply()
+              }
+          }
+          EOF_FILE_4
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/ConversationActivity.kt' <<'EOF_FILE_5'
+          package com.smsshield.app
+
+          import android.content.Intent
+          import android.database.ContentObserver
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.Telephony
+          import android.view.LayoutInflater
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.EditText
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.recyclerview.widget.LinearLayoutManager
+          import androidx.recyclerview.widget.RecyclerView
+          import java.util.concurrent.Executors
+
+          class ConversationActivity : AppCompatActivity() {
+
+              companion object {
+                  const val EXTRA_THREAD = "thread_id"
+                  const val EXTRA_ADDRESS = "address"
+              }
+
+              @Volatile
+              private var threadId = -1L
+              private var address = ""
+
+              private val io = Executors.newSingleThreadExecutor()
+              private val adapter = MsgAdapter()
+              private lateinit var list: RecyclerView
+              private lateinit var input: EditText
+              private lateinit var numberField: EditText
+
+              private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                  override fun onChange(selfChange: Boolean) = load()
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_conversation)
+
+                  list = findViewById(R.id.messages)
+                  input = findViewById(R.id.input)
+                  numberField = findViewById(R.id.number)
+                  list.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
+                  list.adapter = adapter
+
+                  findViewById<View>(R.id.back).onTap { finish() }
+                  findViewById<View>(R.id.send).onTap { send() }
+
+                  parseIntent(intent)
+              }
+
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  parseIntent(intent)
+                  load()
+              }
+
+              private fun parseIntent(i: Intent) {
+                  threadId = i.getLongExtra(EXTRA_THREAD, -1L)
+                  address = i.getStringExtra(EXTRA_ADDRESS) ?: ""
+
+                  val data = i.data
+                  if (data != null && data.scheme in listOf("sms", "smsto", "mms", "mmsto")) {
+                      val ssp = data.schemeSpecificPart ?: ""
+                      address = ssp.substringBefore('?').replace(';', ',').trim()
+                      val bodyParam = ssp.substringAfter('?', "")
+                          .split('&').firstOrNull { it.startsWith("body=") }?.removePrefix("body=")
+                      val text = i.getStringExtra("sms_body") ?: i.getStringExtra(Intent.EXTRA_TEXT) ?: bodyParam
+                      if (!text.isNullOrEmpty()) input.setText(text)
+                  } else if (i.action == Intent.ACTION_SEND) {
+                      i.getStringExtra(Intent.EXTRA_TEXT)?.let { input.setText(it) }
+                  }
+
+                  if (threadId < 0 && address.isNotBlank()) {
+                      threadId = try {
+                          Telephony.Threads.getOrCreateThreadId(this, address)
+                      } catch (e: Exception) {
+                          -1L
+                      }
+                  }
+                  updateHeader()
+              }
+
+              private fun updateHeader() {
+                  val nameView = findViewById<TextView>(R.id.name)
+                  val subView = findViewById<TextView>(R.id.sub)
+                  val avatar = findViewById<TextView>(R.id.avatar)
+                  if (address.isBlank()) {
+                      nameView.setText(R.string.new_message)
+                      subView.setText(R.string.new_message_sub)
+                      Avatar.bind(avatar, "+")
+                      numberField.visibility = View.VISIBLE
+                  } else {
+                      val name = ContactUtil.nameFor(this, address)
+                      nameView.text = name
+                      subView.text = if (name != address) address else getString(R.string.sms_label)
+                      Avatar.bind(avatar, name)
+                      numberField.visibility = View.GONE
+                  }
+                  findViewById<View>(R.id.notDefaultBar).visibility =
+                      if (SmsRepo.isDefault(this)) View.GONE else View.VISIBLE
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
+                  updateHeader()
+                  load()
+                  val t = threadId
+                  if (t > 0) {
+                      Notifier.cancel(this, Notifier.idForThread(t))
+                      if (SmsRepo.isDefault(this)) io.execute { SmsRepo.markRead(applicationContext, t) }
+                  }
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  contentResolver.unregisterContentObserver(observer)
+              }
+
+              private fun load() {
+                  val t = threadId
+                  if (t < 0) {
+                      adapter.submit(emptyList())
+                      return
+                  }
+                  io.execute {
+                      val msgs = SmsRepo.messages(applicationContext, t)
+                      runOnUiThread {
+                          adapter.submit(msgs)
+                          if (msgs.isNotEmpty()) list.scrollToPosition(msgs.size - 1)
+                      }
+                  }
+              }
+
+              private fun send() {
+                  val text = input.text.toString().trim()
+                  if (text.isEmpty()) return
+                  if (address.isBlank()) address = numberField.text.toString().trim()
+                  if (address.isBlank()) {
+                      Toast.makeText(this, R.string.enter_number, Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  if (!SmsRepo.isDefault(this)) {
+                      Toast.makeText(this, R.string.need_default, Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  input.setText("")
+                  val to = address
+                  io.execute {
+                      SmsSender.send(applicationContext, to, text)
+                      if (threadId < 0) {
+                          threadId = try {
+                              Telephony.Threads.getOrCreateThreadId(applicationContext, to)
+                          } catch (e: Exception) {
+                              -1L
+                          }
+                      }
+                      runOnUiThread {
+                          updateHeader()
+                          load()
+                      }
+                  }
+              }
+          }
+
+          class MsgAdapter : RecyclerView.Adapter<MsgAdapter.VH>() {
+              private var items: List<Msg> = emptyList()
+
+              fun submit(list: List<Msg>) {
+                  items = list
+                  notifyDataSetChanged()
+              }
+
+              class VH(v: View) : RecyclerView.ViewHolder(v) {
+                  val body: TextView = v.findViewById(R.id.body)
+                  val meta: TextView = v.findViewById(R.id.meta)
+              }
+
+              override fun getItemViewType(position: Int) =
+                  if (items[position].type == Telephony.Sms.MESSAGE_TYPE_INBOX) 0 else 1
+
+              override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+                  val layout = if (viewType == 0) R.layout.item_msg_in else R.layout.item_msg_out
+                  val h = VH(LayoutInflater.from(parent.context).inflate(layout, parent, false))
+                  h.body.maxWidth = (parent.resources.displayMetrics.widthPixels * 0.74f).toInt()
+                  return h
+              }
+
+              override fun getItemCount() = items.size
+
+              override fun onBindViewHolder(h: VH, position: Int) {
+                  val m = items[position]
+                  val ctx = h.itemView.context
+                  h.body.text = m.body
+                  h.meta.text = when (m.type) {
+                      Telephony.Sms.MESSAGE_TYPE_OUTBOX, Telephony.Sms.MESSAGE_TYPE_QUEUED -> ctx.getString(R.string.sending)
+                      Telephony.Sms.MESSAGE_TYPE_FAILED -> ctx.getString(R.string.failed)
+                      Telephony.Sms.MESSAGE_TYPE_SENT -> ctx.getString(R.string.sent_at, smartTime(m.date))
+                      else -> smartTime(m.date)
+                  }
+              }
+          }
+          EOF_FILE_5
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/IncomingHandler.kt' <<'EOF_FILE_6'
+          package com.smsshield.app
+
+          import android.content.Context
+          import android.net.Uri
+
+          /** Full mode: har aane wale SMS ka faisla. Inbox mein daalo, ya bomber hai to delete. */
+          object IncomingHandler {
+
+              @Synchronized
+              fun handle(c: Context, address: String, body: String, sentAt: Long, subId: Int) {
+                  val now = System.currentTimeMillis()
+                  val d = BombGuard.decide(c, BombGuard.FULL, address, body, now)
+
+                  if (d.drop) {
+                      BlockedLog.add(c, address, body, now, BombGuard.FULL)
+                      for (r in d.toDelete) {
+                          r.ref?.let { SmsRepo.delete(c, Uri.parse(it)) }
+                          Notifier.cancel(c, r.notifId)
+                          BlockedLog.add(c, r.address, r.body, r.time, BombGuard.FULL)
+                      }
+                      Prefs.addBlocked(c, 1 + d.toDelete.size)
+                      Notifier.bombSummary(c)
+                      return
+                  }
+
+                  val uri = SmsRepo.insertInbox(c, address, body, sentAt, now, subId)
+                  val threadId = SmsRepo.threadIdOf(c, uri)
+                  val notifId = Notifier.showIncoming(c, address, body, threadId)
+                  if (d.countable) {
+                      BombGuard.record(c, BombGuard.FULL, BombGuard.Recent(now, uri?.toString(), notifId, address, body))
+                  }
+              }
+          }
+          EOF_FILE_6
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/IntroActivity.kt' <<'EOF_FILE_7'
+          package com.smsshield.app
+
+          import android.animation.ValueAnimator
+          import android.content.Intent
+          import android.os.Bundle
+          import android.view.View
+          import android.view.animation.DecelerateInterpolator
+          import android.widget.TextView
+          import androidx.appcompat.app.AppCompatActivity
+
+          /** Pehli baar app kholne par cinematic intro. */
+          class IntroActivity : AppCompatActivity() {
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_intro)
+
+                  val shield = findViewById<ShieldView>(R.id.introShield)
+                  val title = findViewById<TextView>(R.id.introTitle)
+                  val reveal = listOf<View>(
+                      findViewById(R.id.introTagline),
+                      findViewById(R.id.introFeatures),
+                      findViewById(R.id.introStart)
+                  )
+
+                  findViewById<View>(R.id.introStart).onTap {
+                      Prefs.setIntroDone(this)
+                      startActivity(Intent(this, MainActivity::class.java))
+                      finish()
+                  }
+
+                  shield.post {
+                      shield.playIntro {
+                          title.animate().alpha(1f).translationY(0f)
+                              .setDuration(800).setInterpolator(DecelerateInterpolator(2f)).start()
+                          ValueAnimator.ofFloat(0.6f, 0.04f).apply {
+                              duration = 1100
+                              interpolator = DecelerateInterpolator(2f)
+                              addUpdateListener { title.letterSpacing = it.animatedValue as Float }
+                              start()
+                          }
+                          reveal.forEachIndexed { i, v ->
+                              v.animate().alpha(1f).translationY(0f)
+                                  .setStartDelay(300L + i * 220L).setDuration(650)
+                                  .setInterpolator(DecelerateInterpolator(2f)).start()
+                          }
+                      }
+                  }
+              }
+          }
+          EOF_FILE_7
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/MainActivity.kt' <<'EOF_FILE_8'
+          package com.smsshield.app
+
+          import android.Manifest
+          import android.app.role.RoleManager
+          import android.content.ComponentName
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.database.ContentObserver
+          import android.graphics.Typeface
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.Settings
+          import android.provider.Telephony
+          import android.view.LayoutInflater
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.content.ContextCompat
+          import androidx.recyclerview.widget.ConcatAdapter
+          import androidx.recyclerview.widget.LinearLayoutManager
+          import androidx.recyclerview.widget.RecyclerView
+          import androidx.recyclerview.widget.SimpleItemAnimator
+          import com.google.android.material.dialog.MaterialAlertDialogBuilder
+          import java.util.concurrent.Executors
+
+          class MainActivity : AppCompatActivity() {
+
+              private val io = Executors.newSingleThreadExecutor()
+              private val handler = Handler(Looper.getMainLooper())
+              private lateinit var header: SingleViewAdapter
+              private val convAdapter = ConvAdapter(onClick = { open(it) }, onLongClick = { confirmDelete(it) })
+              private var messageCount = 0
+
+              private val observer = object : ContentObserver(handler) {
+                  override fun onChange(selfChange: Boolean) = loadInbox()
+              }
+
+              private val ticker = object : Runnable {
+                  override fun run() {
+                      header.refresh()
+                      handler.postDelayed(this, 4000)
+                  }
+              }
+
+              private val notifPerm =
+                  registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+              private val contactsPerm =
+                  registerForActivityResult(ActivityResultContracts.RequestPermission()) { loadInbox() }
+
+              private val roleLauncher =
+                  registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+                      header.refresh()
+                      if (SmsRepo.isDefault(this)) {
+                          Toast.makeText(this, R.string.full_on_toast, Toast.LENGTH_LONG).show()
+                          contactsPerm.launch(Manifest.permission.READ_CONTACTS)
+                      }
+                      loadInbox()
+                  }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  if (!Prefs.introDone(this)) {
+                      startActivity(Intent(this, IntroActivity::class.java))
+                      finish()
+                      return
+                  }
+                  setContentView(R.layout.activity_main)
+
+                  header = SingleViewAdapter(R.layout.view_dashboard) { bindDashboard(it) }
+                  val list = findViewById<RecyclerView>(R.id.list)
+                  list.layoutManager = LinearLayoutManager(this)
+                  list.adapter = ConcatAdapter(header, convAdapter)
+                  (list.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
+
+                  findViewById<View>(R.id.fab).onTap {
+                      if (SmsRepo.isDefault(this)) startActivity(Intent(this, ConversationActivity::class.java))
+                      else Toast.makeText(this, R.string.need_default, Toast.LENGTH_SHORT).show()
+                  }
+
+                  Notifier.ensureChannels(this)
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                      PackageManager.PERMISSION_GRANTED
+                  ) {
+                      notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+                  }
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
+                  findViewById<View>(R.id.fab).visibility = if (SmsRepo.isDefault(this)) View.VISIBLE else View.GONE
+                  handler.post(ticker)
+                  loadInbox()
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  contentResolver.unregisterContentObserver(observer)
+                  handler.removeCallbacks(ticker)
+              }
+
+              private fun canReadSms() =
+                  ContextCompat.checkSelfPermission(this, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+
+              private fun bindDashboard(v: View) {
+                  val full = ShieldState.fullOn(this)
+                  val lite = ShieldState.liteOn(this) && !full
+                  val enabled = Prefs.enabled(this)
+                  val protectedNow = enabled && (full || lite)
+                  val alert = protectedNow && BombGuard.isActive(this)
+
+                  val shield = v.findViewById<ShieldView>(R.id.heroShield)
+                  shield.state = when {
+                      !protectedNow -> ShieldView.State.OFF
+                      alert -> ShieldView.State.ALERT
+                      else -> ShieldView.State.SAFE
+                  }
+                  v.findViewById<View>(R.id.hero).setBackgroundResource(
+                      if (alert) R.drawable.bg_hero_alert else R.drawable.bg_hero
+                  )
+
+                  val title = v.findViewById<TextView>(R.id.statusTitle)
+                  val sub = v.findViewById<TextView>(R.id.statusSub)
+                  when {
+                      alert -> { title.setText(R.string.status_alert); sub.setText(R.string.status_alert_sub) }
+                      protectedNow -> {
+                          title.setText(R.string.status_safe)
+                          sub.setText(if (full) R.string.status_safe_full else R.string.status_safe_lite)
+                      }
+                      !enabled -> { title.setText(R.string.status_paused); sub.setText(R.string.status_paused_sub) }
+                      else -> { title.setText(R.string.status_setup); sub.setText(R.string.status_setup_sub) }
+                  }
+
+                  v.findViewById<TextView>(R.id.statTotal).text = Prefs.blockedTotal(this).toString()
+                  v.findViewById<TextView>(R.id.statToday).text = Prefs.blockedToday(this).toString()
+                  v.findViewById<TextView>(R.id.statMode).text = when {
+                      full -> getString(R.string.mode_full_short)
+                      lite -> getString(R.string.mode_lite_short)
+                      else -> "—"
+                  }
+
+                  // Lite card
+                  val liteAction = v.findViewById<TextView>(R.id.liteAction)
+                  when {
+                      full -> styleChip(liteAction, R.string.chip_covered, false)
+                      lite -> styleChip(liteAction, R.string.chip_active, true)
+                      else -> styleButton(liteAction, R.string.btn_enable)
+                  }
+                  v.findViewById<View>(R.id.liteCard).onTap { if (!full) liteDialog() }
+
+                  // Full card
+                  val fullAction = v.findViewById<TextView>(R.id.fullAction)
+                  if (full) styleChip(fullAction, R.string.chip_active, true) else styleButton(fullAction, R.string.btn_make_default)
+                  v.findViewById<View>(R.id.fullCard).onTap { if (full) fullInfoDialog() else requestDefault() }
+
+                  v.findViewById<View>(R.id.btnHistory).onTap { startActivity(Intent(this, BlockedActivity::class.java)) }
+                  v.findViewById<View>(R.id.btnSettings).onTap { startActivity(Intent(this, SettingsActivity::class.java)) }
+
+                  val inboxTitle = v.findViewById<TextView>(R.id.inboxTitle)
+                  val inboxHint = v.findViewById<TextView>(R.id.inboxHint)
+                  if (canReadSms()) {
+                      inboxTitle.text = getString(R.string.inbox_title_count, messageCount)
+                      inboxHint.visibility = if (messageCount == 0) View.VISIBLE else View.GONE
+                      inboxHint.setText(R.string.no_messages)
+                  } else {
+                      inboxTitle.setText(R.string.inbox_title)
+                      inboxHint.visibility = View.VISIBLE
+                      inboxHint.setText(R.string.inbox_locked)
+                  }
+              }
+
+              private fun styleChip(tv: TextView, text: Int, ok: Boolean) {
+                  tv.setText(text)
+                  tv.setBackgroundResource(if (ok) R.drawable.bg_chip_ok else R.drawable.bg_chip_dim)
+                  tv.setTextColor(ContextCompat.getColor(this, if (ok) R.color.success else R.color.subtext))
+              }
+
+              private fun styleButton(tv: TextView, text: Int) {
+                  tv.setText(text)
+                  tv.setBackgroundResource(R.drawable.bg_btn_small)
+                  tv.setTextColor(ContextCompat.getColor(this, R.color.white))
+              }
+
+              private fun liteDialog() {
+                  val steps = if (Build.VERSION.SDK_INT >= 33) R.string.lite_steps_13 else R.string.lite_steps
+                  MaterialAlertDialogBuilder(this)
+                      .setTitle(R.string.lite_title)
+                      .setMessage(steps)
+                      .setPositiveButton(R.string.open_access) { _, _ -> openListenerSettings() }
+                      .setNeutralButton(R.string.open_app_info) { _, _ ->
+                          startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+                      }
+                      .show()
+              }
+
+              private fun openListenerSettings() {
+                  try {
+                      if (Build.VERSION.SDK_INT >= 30) {
+                          startActivity(
+                              Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
+                                  Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                                  ComponentName(this, ShieldListener::class.java).flattenToString()
+                              )
+                          )
+                          return
+                      }
+                  } catch (e: Exception) {
+                  }
+                  startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+              }
+
+              private fun fullInfoDialog() {
+                  MaterialAlertDialogBuilder(this)
+                      .setTitle(R.string.full_title)
+                      .setMessage(R.string.full_info)
+                      .setPositiveButton(R.string.ok, null)
+                      .setNeutralButton(R.string.open_default_apps) { _, _ ->
+                          try {
+                              startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                          } catch (e: Exception) {
+                          }
+                      }
+                      .show()
+              }
+
+              private fun requestDefault() {
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      val rm = getSystemService(RoleManager::class.java)
+                      if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_SMS)) {
+                          roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_SMS))
+                      }
+                  } else {
+                      @Suppress("DEPRECATION")
+                      roleLauncher.launch(
+                          Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT)
+                              .putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, packageName)
+                      )
+                  }
+              }
+
+              private fun loadInbox() {
+                  if (!canReadSms()) {
+                      convAdapter.submit(emptyList(), emptyMap())
+                      messageCount = 0
+                      header.refresh()
+                      return
+                  }
+                  io.execute {
+                      val items = SmsRepo.conversations(applicationContext)
+                      val names = items.associate { it.address to ContactUtil.nameFor(applicationContext, it.address) }
+                      runOnUiThread {
+                          messageCount = items.size
+                          convAdapter.submit(items, names)
+                          header.refresh()
+                      }
+                  }
+              }
+
+              private fun open(c: Conversation) {
+                  startActivity(
+                      Intent(this, ConversationActivity::class.java)
+                          .putExtra(ConversationActivity.EXTRA_THREAD, c.threadId)
+                          .putExtra(ConversationActivity.EXTRA_ADDRESS, c.address)
+                  )
+              }
+
+              private fun confirmDelete(c: Conversation) {
+                  if (!SmsRepo.isDefault(this)) {
+                      Toast.makeText(this, R.string.need_default, Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  MaterialAlertDialogBuilder(this)
+                      .setTitle(R.string.delete_chat_title)
+                      .setMessage(ContactUtil.nameFor(this, c.address))
+                      .setPositiveButton(R.string.delete) { _, _ ->
+                          io.execute { SmsRepo.deleteThread(applicationContext, c.threadId) }
+                      }
+                      .setNegativeButton(R.string.cancel, null)
+                      .show()
+              }
+          }
+
+          class ConvAdapter(
+              private val onClick: (Conversation) -> Unit,
+              private val onLongClick: (Conversation) -> Unit
+          ) : RecyclerView.Adapter<ConvAdapter.VH>() {
+
+              private var items: List<Conversation> = emptyList()
+              private var names: Map<String, String> = emptyMap()
+
+              fun submit(list: List<Conversation>, nameMap: Map<String, String>) {
+                  items = list
+                  names = nameMap
+                  notifyDataSetChanged()
+              }
+
+              class VH(v: View) : RecyclerView.ViewHolder(v) {
+                  val avatar: TextView = v.findViewById(R.id.avatar)
+                  val title: TextView = v.findViewById(R.id.title)
+                  val snippet: TextView = v.findViewById(R.id.snippet)
+                  val date: TextView = v.findViewById(R.id.date)
+                  val badge: TextView = v.findViewById(R.id.badge)
+              }
+
+              override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+                  VH(LayoutInflater.from(parent.context).inflate(R.layout.item_conversation, parent, false))
+
+              override fun getItemCount() = items.size
+
+              override fun onBindViewHolder(h: VH, position: Int) {
+                  val c = items[position]
+                  val name = names[c.address] ?: c.address
+                  val unread = c.unread > 0
+                  Avatar.bind(h.avatar, name)
+                  h.title.text = name
+                  h.title.setTypeface(null, if (unread) Typeface.BOLD else Typeface.NORMAL)
+                  h.snippet.text = c.snippet
+                  h.snippet.alpha = if (unread) 1f else 0.7f
+                  h.date.text = smartTime(c.date)
+                  h.badge.visibility = if (unread) View.VISIBLE else View.GONE
+                  h.badge.text = if (c.unread > 99) "99+" else c.unread.toString()
+                  h.itemView.setOnClickListener { onClick(c) }
+                  h.itemView.setOnLongClickListener { onLongClick(c); true }
+              }
+          }
+          EOF_FILE_8
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/Notifier.kt' <<'EOF_FILE_9'
+          package com.smsshield.app
+
+          import android.Manifest
+          import android.annotation.SuppressLint
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.os.Build
+          import android.provider.ContactsContract
+          import androidx.core.app.NotificationCompat
+          import androidx.core.app.NotificationManagerCompat
+          import androidx.core.app.RemoteInput
+          import androidx.core.content.ContextCompat
+
+          object Notifier {
+              const val KEY_REPLY = "reply_text"
+              private const val CH_MSG = "messages"
+              private const val CH_GUARD = "guard"
+              private const val BOMB_ID = 424242
+
+              fun ensureChannels(c: Context) {
+                  val nm = c.getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(
+                      NotificationChannel(CH_MSG, c.getString(R.string.ch_messages), NotificationManager.IMPORTANCE_HIGH)
+                  )
+                  nm.createNotificationChannel(
+                      NotificationChannel(CH_GUARD, c.getString(R.string.ch_guard), NotificationManager.IMPORTANCE_LOW)
+                  )
+              }
+
+              private fun canNotify(c: Context) =
+                  Build.VERSION.SDK_INT < 33 ||
+                      ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) ==
+                      PackageManager.PERMISSION_GRANTED
+
+              fun idForThread(threadId: Long): Int = (threadId % 1_000_000L).toInt() + 1
+
+              @SuppressLint("MissingPermission")
+              fun showIncoming(c: Context, address: String, body: String, threadId: Long): Int {
+                  ensureChannels(c)
+                  val id = if (threadId > 0) idForThread(threadId) else (address.hashCode() and 0x0FFFFFFF) + 2_000_000
+                  if (!canNotify(c)) return id
+
+                  val open = Intent(c, ConversationActivity::class.java)
+                      .putExtra(ConversationActivity.EXTRA_THREAD, threadId)
+                      .putExtra(ConversationActivity.EXTRA_ADDRESS, address)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                  val pi = PendingIntent.getActivity(
+                      c, id, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                  )
+
+                  val remote = RemoteInput.Builder(KEY_REPLY).setLabel(c.getString(R.string.reply_hint)).build()
+                  val replyIntent = Intent(c, ReplyReceiver::class.java)
+                      .putExtra("address", address)
+                      .putExtra("notif_id", id)
+                      .putExtra("thread_id", threadId)
+                  val replyPi = PendingIntent.getBroadcast(
+                      c, id, replyIntent, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                  )
+                  val reply = NotificationCompat.Action.Builder(R.drawable.ic_send, c.getString(R.string.reply), replyPi)
+                      .addRemoteInput(remote)
+                      .setAllowGeneratedReplies(true)
+                      .build()
+
+                  val n = NotificationCompat.Builder(c, CH_MSG)
+                      .setSmallIcon(R.drawable.ic_stat_shield)
+                      .setColor(ContextCompat.getColor(c, R.color.primary))
+                      .setContentTitle(ContactUtil.nameFor(c, address))
+                      .setContentText(body)
+                      .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                      .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                      .setPriority(NotificationCompat.PRIORITY_HIGH)
+                      .setAutoCancel(true)
+                      .setContentIntent(pi)
+                      .addAction(reply)
+                      .build()
+                  NotificationManagerCompat.from(c).notify(id, n)
+                  return id
+              }
+
+              fun cancel(c: Context, id: Int) {
+                  if (id != 0) NotificationManagerCompat.from(c).cancel(id)
+              }
+
+              @SuppressLint("MissingPermission")
+              fun bombSummary(c: Context) {
+                  ensureChannels(c)
+                  if (!canNotify(c)) return
+                  val open = Intent(c, BlockedActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  val pi = PendingIntent.getActivity(
+                      c, BOMB_ID, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                  )
+                  val n = NotificationCompat.Builder(c, CH_GUARD)
+                      .setSmallIcon(R.drawable.ic_stat_shield)
+                      .setColor(ContextCompat.getColor(c, R.color.danger))
+                      .setContentTitle(c.getString(R.string.bomb_title))
+                      .setContentText(c.getString(R.string.bomb_text, Prefs.blockedToday(c)))
+                      .setOnlyAlertOnce(true)
+                      .setSilent(true)
+                      .setContentIntent(pi)
+                      .setAutoCancel(true)
+                      .build()
+                  NotificationManagerCompat.from(c).notify(BOMB_ID, n)
+              }
+          }
+
+          object ContactUtil {
+              private val cache = HashMap<String, String>()
+
+              fun nameFor(c: Context, address: String): String {
+                  if (address.isBlank()) return address
+                  synchronized(cache) { cache[address]?.let { return it } }
+                  var name = address
+                  if (ContextCompat.checkSelfPermission(c, Manifest.permission.READ_CONTACTS) ==
+                      PackageManager.PERMISSION_GRANTED
+                  ) {
+                      try {
+                          val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(address))
+                          c.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)
+                              ?.use { if (it.moveToFirst()) name = it.getString(0) ?: address }
+                      } catch (e: Exception) {
+                      }
+                  }
+                  synchronized(cache) { cache[address] = name }
+                  return name
+              }
+          }
+          EOF_FILE_9
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/Prefs.kt' <<'EOF_FILE_10'
+          package com.smsshield.app
+
+          import android.content.Context
+          import android.content.SharedPreferences
+          import androidx.core.app.NotificationManagerCompat
+          import java.time.LocalDate
+
+          object Prefs {
+              fun get(c: Context): SharedPreferences =
+                  c.getSharedPreferences("shield", Context.MODE_PRIVATE)
+
+              fun enabled(c: Context) = get(c).getBoolean("enabled", true)
+              fun threshold(c: Context) = get(c).getInt("threshold", 4).coerceIn(2, 10)
+              fun windowMinutes(c: Context) = get(c).getInt("window_min", 2).coerceIn(1, 10)
+              fun whitelistRaw(c: Context): String = get(c).getString("whitelist", "") ?: ""
+
+              fun whitelist(c: Context): List<String> =
+                  whitelistRaw(c).split(',', '\n')
+                      .map { it.trim().lowercase() }
+                      .filter { it.isNotEmpty() }
+
+              fun blockedTotal(c: Context) = get(c).getInt("blocked_total", 0)
+
+              fun blockedToday(c: Context): Int {
+                  val sp = get(c)
+                  return if (sp.getLong("today_day", -1L) == LocalDate.now().toEpochDay()) sp.getInt("today_count", 0) else 0
+              }
+
+              fun addBlocked(c: Context, n: Int) {
+                  val today = blockedToday(c)
+                  get(c).edit()
+                      .putInt("blocked_total", blockedTotal(c) + n)
+                      .putLong("today_day", LocalDate.now().toEpochDay())
+                      .putInt("today_count", today + n)
+                      .apply()
+              }
+
+              fun save(c: Context, enabled: Boolean, threshold: Int, windowMin: Int, whitelist: String) {
+                  get(c).edit()
+                      .putBoolean("enabled", enabled)
+                      .putInt("threshold", threshold.coerceIn(2, 10))
+                      .putInt("window_min", windowMin.coerceIn(1, 10))
+                      .putString("whitelist", whitelist)
+                      .apply()
+              }
+
+              fun introDone(c: Context) = get(c).getBoolean("intro_done", false)
+              fun setIntroDone(c: Context) = get(c).edit().putBoolean("intro_done", true).apply()
+          }
+
+          /** Kaunsa mode chalu hai. */
+          object ShieldState {
+              fun fullOn(c: Context) = SmsRepo.isDefault(c)
+              fun liteOn(c: Context) =
+                  NotificationManagerCompat.getEnabledListenerPackages(c).contains(c.packageName)
+
+              fun isProtected(c: Context) = Prefs.enabled(c) && (fullOn(c) || liteOn(c))
+          }
+          EOF_FILE_10
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/Receivers.kt' <<'EOF_FILE_11'
+          package com.smsshield.app
+
+          import android.app.Activity
+          import android.app.Service
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.IBinder
+          import android.provider.Telephony
+          import android.telephony.TelephonyManager
+          import androidx.core.app.RemoteInput
+
+          /** Full mode: har incoming SMS yahan aata hai. */
+          class SmsReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  if (intent.action != Telephony.Sms.Intents.SMS_DELIVER_ACTION) return
+                  val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
+                  if (parts.isEmpty()) return
+
+                  val first = parts[0]
+                  val address = first.displayOriginatingAddress ?: first.originatingAddress ?: ""
+                  val body = parts.joinToString("") { it.displayMessageBody ?: it.messageBody ?: "" }
+                  val sentAt = first.timestampMillis
+                  val subId = intent.getIntExtra("subscription", -1)
+
+                  val app = context.applicationContext
+                  val pending = goAsync()
+                  Thread {
+                      try {
+                          IncomingHandler.handle(app, address, body, sentAt, subId)
+                      } finally {
+                          pending.finish()
+                      }
+                  }.start()
+              }
+          }
+
+          /** Default SMS app ke liye zaroori. MMS abhi support nahi hai. */
+          class MmsReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {}
+          }
+
+          /** Bheje gaye SMS ka status (Sent / Failed). */
+          class SentReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  val uri = intent.getStringExtra("uri")?.let { Uri.parse(it) } ?: return
+                  if (resultCode != Activity.RESULT_OK) {
+                      SmsRepo.setType(context, uri, Telephony.Sms.MESSAGE_TYPE_FAILED)
+                  } else if (intent.getBooleanExtra("last", true)) {
+                      SmsRepo.setType(context, uri, Telephony.Sms.MESSAGE_TYPE_SENT)
+                  }
+              }
+          }
+
+          /** Notification se seedha reply. */
+          class ReplyReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  val text = RemoteInput.getResultsFromIntent(intent)
+                      ?.getCharSequence(Notifier.KEY_REPLY)?.toString()?.trim()
+                  val addr = intent.getStringExtra("address")
+                  val id = intent.getIntExtra("notif_id", 0)
+                  val threadId = intent.getLongExtra("thread_id", -1L)
+                  if (text.isNullOrEmpty() || addr.isNullOrBlank()) return
+                  val app = context.applicationContext
+                  val pending = goAsync()
+                  Thread {
+                      try {
+                          if (SmsRepo.isDefault(app)) {
+                              SmsSender.send(app, addr, text)
+                              if (threadId > 0) SmsRepo.markRead(app, threadId)
+                          }
+                          Notifier.cancel(app, id)
+                      } finally {
+                          pending.finish()
+                      }
+                  }.start()
+              }
+          }
+
+          /** Call aane par "message se reply". */
+          class HeadlessSmsSendService : Service() {
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  val text = intent?.getStringExtra(Intent.EXTRA_TEXT)
+                  val addr = intent?.data?.schemeSpecificPart?.substringBefore('?')
+                  if (intent?.action == TelephonyManager.ACTION_RESPOND_VIA_MESSAGE &&
+                      !text.isNullOrBlank() && !addr.isNullOrBlank()
+                  ) {
+                      Thread {
+                          SmsSender.send(applicationContext, addr, text)
+                          stopSelf(startId)
+                      }.start()
+                  } else {
+                      stopSelf(startId)
+                  }
+                  return START_NOT_STICKY
+              }
+          }
+          EOF_FILE_11
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/SettingsActivity.kt' <<'EOF_FILE_12'
+          package com.smsshield.app
+
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.os.Bundle
+          import android.view.LayoutInflater
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.EditText
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.recyclerview.widget.LinearLayoutManager
+          import androidx.recyclerview.widget.RecyclerView
+          import com.google.android.material.dialog.MaterialAlertDialogBuilder
+          import com.google.android.material.materialswitch.MaterialSwitch
+          import com.google.android.material.slider.Slider
+
+          class SettingsActivity : AppCompatActivity() {
+              private lateinit var enabled: MaterialSwitch
+              private lateinit var threshold: Slider
+              private lateinit var window: Slider
+              private lateinit var whitelist: EditText
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_settings)
+                  findViewById<View>(R.id.back).onTap { finish() }
+
+                  enabled = findViewById(R.id.enabled)
+                  threshold = findViewById(R.id.threshold)
+                  window = findViewById(R.id.window)
+                  whitelist = findViewById(R.id.whitelist)
+                  val thresholdValue = findViewById<TextView>(R.id.thresholdValue)
+                  val windowValue = findViewById<TextView>(R.id.windowValue)
+
+                  enabled.isChecked = Prefs.enabled(this)
+                  threshold.value = Prefs.threshold(this).toFloat()
+                  window.value = Prefs.windowMinutes(this).toFloat()
+                  whitelist.setText(Prefs.whitelistRaw(this))
+
+                  thresholdValue.text = getString(R.string.n_otp, threshold.value.toInt())
+                  windowValue.text = getString(R.string.n_min, window.value.toInt())
+                  threshold.addOnChangeListener { _, value, _ -> thresholdValue.text = getString(R.string.n_otp, value.toInt()) }
+                  window.addOnChangeListener { _, value, _ -> windowValue.text = getString(R.string.n_min, value.toInt()) }
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  Prefs.save(
+                      this,
+                      enabled.isChecked,
+                      threshold.value.toInt(),
+                      window.value.toInt(),
+                      whitelist.text.toString()
+                  )
+              }
+          }
+
+          /** Roke gaye OTP ki list. Tap karke text copy kar sakte ho. */
+          class BlockedActivity : AppCompatActivity() {
+              private val adapter = BlockedAdapter { e ->
+                  val cm = getSystemService(ClipboardManager::class.java)
+                  cm.setPrimaryClip(ClipData.newPlainText("sms", e.body))
+                  Toast.makeText(this, R.string.copied, Toast.LENGTH_SHORT).show()
+              }
+              private lateinit var empty: View
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_blocked)
+                  findViewById<View>(R.id.back).onTap { finish() }
+                  findViewById<View>(R.id.clear).onTap {
+                      MaterialAlertDialogBuilder(this)
+                          .setTitle(R.string.clear_title)
+                          .setPositiveButton(R.string.clear) { _, _ -> BlockedLog.clear(this); refresh() }
+                          .setNegativeButton(R.string.cancel, null)
+                          .show()
+                  }
+                  empty = findViewById(R.id.empty)
+                  val list = findViewById<RecyclerView>(R.id.list)
+                  list.layoutManager = LinearLayoutManager(this)
+                  list.adapter = adapter
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  refresh()
+              }
+
+              private fun refresh() {
+                  val items = BlockedLog.all(this)
+                  adapter.submit(items)
+                  empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+              }
+          }
+
+          class BlockedAdapter(private val onClick: (BlockedLog.Entry) -> Unit) :
+              RecyclerView.Adapter<BlockedAdapter.VH>() {
+
+              private var items: List<BlockedLog.Entry> = emptyList()
+
+              fun submit(list: List<BlockedLog.Entry>) {
+                  items = list
+                  notifyDataSetChanged()
+              }
+
+              class VH(v: View) : RecyclerView.ViewHolder(v) {
+                  val avatar: TextView = v.findViewById(R.id.avatar)
+                  val title: TextView = v.findViewById(R.id.title)
+                  val body: TextView = v.findViewById(R.id.body)
+                  val date: TextView = v.findViewById(R.id.date)
+                  val mode: TextView = v.findViewById(R.id.mode)
+              }
+
+              override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+                  VH(LayoutInflater.from(parent.context).inflate(R.layout.item_blocked, parent, false))
+
+              override fun getItemCount() = items.size
+
+              override fun onBindViewHolder(h: VH, position: Int) {
+                  val e = items[position]
+                  val ctx = h.itemView.context
+                  Avatar.bind(h.avatar, e.address)
+                  h.title.text = e.address
+                  h.body.text = e.body
+                  h.date.text = smartTime(e.time)
+                  h.mode.text = ctx.getString(if (e.mode == BombGuard.LITE) R.string.tag_silenced else R.string.tag_deleted)
+                  h.itemView.setOnClickListener { onClick(e) }
+              }
+          }
+          EOF_FILE_12
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/ShieldListener.kt' <<'EOF_FILE_13'
+          package com.smsshield.app
+
+          import android.app.Notification
+          import android.provider.Telephony
+          import android.service.notification.NotificationListenerService
+          import android.service.notification.StatusBarNotification
+          import androidx.core.app.NotificationCompat
+
+          /**
+           * Lite mode: default SMS app banaye bina.
+           * Aapke messages app ki notifications dekhta hai. Bombing pakdi jaye to bomber OTP ki
+           * notifications turant hata deta hai. SMS khud inbox mein rehte hain.
+           */
+          class ShieldListener : NotificationListenerService() {
+
+              private val lastText = HashMap<String, String>()
+
+              override fun onNotificationPosted(sbn: StatusBarNotification) {
+                  val c = applicationContext
+                  if (sbn.packageName == packageName) return
+                  // Full mode chal raha hai to woh khud sambhal lega
+                  if (SmsRepo.isDefault(c)) return
+
+                  val smsPkg = Telephony.Sms.getDefaultSmsPackage(c)
+                  if (sbn.packageName != smsPkg && sbn.packageName !in MESSAGING_APPS) return
+
+                  val n = sbn.notification ?: return
+                  if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+                  val (sender, text) = extract(n) ?: return
+                  if (text.isBlank()) return
+                  if (lastText[sbn.key] == text) return
+                  lastText[sbn.key] = text
+                  if (lastText.size > 300) lastText.clear()
+
+                  val now = System.currentTimeMillis()
+                  synchronized(LOCK) {
+                      val d = BombGuard.decide(c, BombGuard.LITE, sender, text, now)
+                      if (d.drop) {
+                          safeCancel(sbn.key)
+                          BlockedLog.add(c, sender, text, now, BombGuard.LITE)
+                          for (r in d.toDelete) {
+                              r.ref?.let { safeCancel(it) }
+                              BlockedLog.add(c, r.address, r.body, r.time, BombGuard.LITE)
+                          }
+                          Prefs.addBlocked(c, 1 + d.toDelete.size)
+                          Notifier.bombSummary(c)
+                      } else if (d.countable) {
+                          BombGuard.record(c, BombGuard.LITE, BombGuard.Recent(now, sbn.key, 0, sender, text))
+                      }
+                  }
+              }
+
+              private fun safeCancel(key: String) {
+                  try {
+                      cancelNotification(key)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              private fun extract(n: Notification): Pair<String, String>? {
+                  val extras = n.extras ?: return null
+                  val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+                  val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
+                  val last = style?.messages?.lastOrNull()
+                  if (last != null) {
+                      val sender = last.person?.name?.toString()?.takeIf { it.isNotBlank() } ?: title
+                      return sender to (last.text?.toString() ?: "")
+                  }
+                  val text = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+                      ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+                      ?: return null
+                  return title to text
+              }
+
+              companion object {
+                  private val LOCK = Any()
+                  val MESSAGING_APPS = setOf(
+                      "com.google.android.apps.messaging",
+                      "com.samsung.android.messaging",
+                      "com.android.mms",
+                      "com.android.messaging",
+                      "com.microsoft.android.smsorganizer",
+                      "com.truecaller",
+                      "com.oneplus.mms",
+                      "com.coloros.mms",
+                      "com.oplus.mms",
+                      "com.miui.smsextra",
+                      "com.motorola.messaging"
+                  )
+              }
+          }
+          EOF_FILE_13
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/SmsRepo.kt' <<'EOF_FILE_14'
+          package com.smsshield.app
+
+          import android.content.ContentValues
+          import android.content.Context
+          import android.net.Uri
+          import android.provider.Telephony
+
+          data class Conversation(
+              val threadId: Long,
+              val address: String,
+              val snippet: String,
+              val date: Long,
+              val unread: Int
+          )
+
+          data class Msg(val id: Long, val body: String, val date: Long, val type: Int)
+
+          /** Phone ke SMS database (Telephony provider) se padhna / likhna. */
+          object SmsRepo {
+
+              fun isDefault(c: Context): Boolean =
+                  Telephony.Sms.getDefaultSmsPackage(c) == c.packageName
+
+              fun conversations(c: Context): List<Conversation> {
+                  val map = LinkedHashMap<Long, Conversation>()
+                  val unread = HashMap<Long, Int>()
+                  try {
+                      c.contentResolver.query(
+                          Telephony.Sms.CONTENT_URI,
+                          arrayOf(
+                              Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY,
+                              Telephony.Sms.DATE, Telephony.Sms.READ, Telephony.Sms.TYPE
+                          ),
+                          null, null, "${Telephony.Sms.DATE} DESC"
+                      )?.use { cur ->
+                          while (cur.moveToNext()) {
+                              val t = cur.getLong(0)
+                              if (cur.getInt(4) == 0 && cur.getInt(5) == Telephony.Sms.MESSAGE_TYPE_INBOX) {
+                                  unread[t] = (unread[t] ?: 0) + 1
+                              }
+                              if (!map.containsKey(t)) {
+                                  map[t] = Conversation(t, cur.getString(1) ?: "", cur.getString(2) ?: "", cur.getLong(3), 0)
+                              }
+                          }
+                      }
+                  } catch (e: Exception) {
+                      return emptyList()
+                  }
+                  return map.values.map { it.copy(unread = unread[it.threadId] ?: 0) }
+              }
+
+              fun messages(c: Context, threadId: Long): List<Msg> {
+                  val out = ArrayList<Msg>()
+                  try {
+                      c.contentResolver.query(
+                          Telephony.Sms.CONTENT_URI,
+                          arrayOf(Telephony.Sms._ID, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE),
+                          "${Telephony.Sms.THREAD_ID} = ?", arrayOf(threadId.toString()),
+                          "${Telephony.Sms.DATE} ASC"
+                      )?.use { cur ->
+                          while (cur.moveToNext()) {
+                              out.add(Msg(cur.getLong(0), cur.getString(1) ?: "", cur.getLong(2), cur.getInt(3)))
+                          }
+                      }
+                  } catch (e: Exception) {
+                  }
+                  return out
+              }
+
+              fun insertInbox(c: Context, address: String, body: String, sentAt: Long, now: Long, subId: Int): Uri? {
+                  val v = ContentValues().apply {
+                      put(Telephony.Sms.ADDRESS, address)
+                      put(Telephony.Sms.BODY, body)
+                      put(Telephony.Sms.DATE, now)
+                      put(Telephony.Sms.DATE_SENT, sentAt)
+                      put(Telephony.Sms.READ, 0)
+                      put(Telephony.Sms.SEEN, 0)
+                      put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX)
+                      if (subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
+                  }
+                  return try {
+                      c.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, v)
+                  } catch (e: Exception) {
+                      null
+                  }
+              }
+
+              fun insertOutbox(c: Context, address: String, body: String): Uri? {
+                  val v = ContentValues().apply {
+                      put(Telephony.Sms.ADDRESS, address)
+                      put(Telephony.Sms.BODY, body)
+                      put(Telephony.Sms.DATE, System.currentTimeMillis())
+                      put(Telephony.Sms.READ, 1)
+                      put(Telephony.Sms.SEEN, 1)
+                      put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_OUTBOX)
+                  }
+                  return try {
+                      c.contentResolver.insert(Telephony.Sms.Outbox.CONTENT_URI, v)
+                  } catch (e: Exception) {
+                      null
+                  }
+              }
+
+              fun setType(c: Context, uri: Uri, type: Int) {
+                  try {
+                      c.contentResolver.update(uri, ContentValues().apply { put(Telephony.Sms.TYPE, type) }, null, null)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              fun threadIdOf(c: Context, uri: Uri?): Long {
+                  if (uri == null) return -1
+                  return try {
+                      c.contentResolver.query(uri, arrayOf(Telephony.Sms.THREAD_ID), null, null, null)?.use {
+                          if (it.moveToFirst()) it.getLong(0) else -1L
+                      } ?: -1L
+                  } catch (e: Exception) {
+                      -1L
+                  }
+              }
+
+              fun delete(c: Context, uri: Uri) {
+                  try {
+                      c.contentResolver.delete(uri, null, null)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              fun markRead(c: Context, threadId: Long) {
+                  try {
+                      c.contentResolver.update(
+                          Telephony.Sms.CONTENT_URI,
+                          ContentValues().apply {
+                              put(Telephony.Sms.READ, 1)
+                              put(Telephony.Sms.SEEN, 1)
+                          },
+                          "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.READ} = 0",
+                          arrayOf(threadId.toString())
+                      )
+                  } catch (e: Exception) {
+                  }
+              }
+
+              fun deleteThread(c: Context, threadId: Long) {
+                  try {
+                      c.contentResolver.delete(
+                          Uri.withAppendedPath(Telephony.Sms.Conversations.CONTENT_URI, threadId.toString()),
+                          null, null
+                      )
+                  } catch (e: Exception) {
+                  }
+              }
+          }
+          EOF_FILE_14
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/SmsSender.kt' <<'EOF_FILE_15'
+          package com.smsshield.app
+
+          import android.app.PendingIntent
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Build
+          import android.provider.Telephony
+          import android.telephony.SmsManager
+
+          object SmsSender {
+
+              @Suppress("DEPRECATION")
+              private fun manager(c: Context): SmsManager =
+                  if (Build.VERSION.SDK_INT >= 31) c.getSystemService(SmsManager::class.java)
+                  else SmsManager.getDefault()
+
+              fun send(c: Context, address: String, body: String) {
+                  address.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }.forEach { sendOne(c, it, body) }
+              }
+
+              private fun sendOne(c: Context, to: String, body: String) {
+                  val uri = SmsRepo.insertOutbox(c, to, body)
+                  try {
+                      val sm = manager(c)
+                      val parts = sm.divideMessage(body)
+                      val sentIntents = ArrayList<PendingIntent>()
+                      parts.forEachIndexed { i, _ ->
+                          val it = Intent(c, SentReceiver::class.java)
+                              .setAction("com.smsshield.app.SENT")
+                              .putExtra("uri", uri?.toString())
+                              .putExtra("last", i == parts.size - 1)
+                          val req = ((uri?.hashCode() ?: to.hashCode()) * 31) + i
+                          sentIntents.add(
+                              PendingIntent.getBroadcast(
+                                  c, req, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                              )
+                          )
+                      }
+                      sm.sendMultipartTextMessage(to, null, parts, sentIntents, null)
+                  } catch (e: Exception) {
+                      uri?.let { SmsRepo.setType(c, it, Telephony.Sms.MESSAGE_TYPE_FAILED) }
+                  }
+              }
+          }
+          EOF_FILE_15
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/Ui.kt' <<'EOF_FILE_16'
+          package com.smsshield.app
+
+          import android.animation.AnimatorSet
+          import android.animation.ValueAnimator
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.LinearGradient
+          import android.graphics.Matrix
+          import android.graphics.Paint
+          import android.graphics.Path
+          import android.graphics.PathMeasure
+          import android.graphics.PointF
+          import android.graphics.RadialGradient
+          import android.graphics.Shader
+          import android.graphics.drawable.GradientDrawable
+          import android.text.format.DateUtils
+          import android.util.AttributeSet
+          import android.view.HapticFeedbackConstants
+          import android.view.LayoutInflater
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.animation.DecelerateInterpolator
+          import android.view.animation.LinearInterpolator
+          import android.view.animation.OvershootInterpolator
+          import android.widget.TextView
+          import androidx.core.animation.doOnEnd
+          import androidx.core.graphics.ColorUtils
+          import androidx.recyclerview.widget.RecyclerView
+          import java.text.DateFormat
+          import kotlin.math.min
+
+          fun smartTime(t: Long): String =
+              DateUtils.formatSameDayTime(t, System.currentTimeMillis(), DateFormat.SHORT, DateFormat.SHORT).toString()
+
+          /** Button dabane par chhota sa "press" animation + haptic. */
+          fun View.onTap(action: () -> Unit) {
+              setOnClickListener { v ->
+                  v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                  v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(70).withEndAction {
+                      v.animate().scaleX(1f).scaleY(1f).setDuration(160)
+                          .setInterpolator(OvershootInterpolator(3f)).start()
+                  }.start()
+                  action()
+              }
+          }
+
+          /** Naam ke pehle akshar wala rangeen gol avatar. */
+          object Avatar {
+              private val palette = intArrayOf(
+                  0xFF4F8CFF.toInt(), 0xFF22D3EE.toInt(), 0xFFA78BFA.toInt(), 0xFFF472B6.toInt(),
+                  0xFF34D399.toInt(), 0xFFFBBF24.toInt(), 0xFFFB7185.toInt(), 0xFF60A5FA.toInt()
+              )
+              private val senderPrefix = Regex("^[A-Za-z]{2}-")
+
+              fun bind(tv: TextView, name: String) {
+                  val clean = name.trim().replace(senderPrefix, "")
+                  tv.text = clean.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "#"
+                  val color = palette[(clean.hashCode() and 0x7fffffff) % palette.size]
+                  tv.background = GradientDrawable(
+                      GradientDrawable.Orientation.TL_BR,
+                      intArrayOf(color, ColorUtils.blendARGB(color, Color.BLACK, 0.45f))
+                  ).apply { shape = GradientDrawable.OVAL }
+              }
+          }
+
+          /** Ek hi view wala adapter (dashboard header ke liye). */
+          class SingleViewAdapter(
+              private val layout: Int,
+              private val binder: (View) -> Unit
+          ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+              override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder =
+                  object : RecyclerView.ViewHolder(LayoutInflater.from(parent.context).inflate(layout, parent, false)) {}
+
+              override fun getItemCount() = 1
+              override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) = binder(holder.itemView)
+              fun refresh() = notifyItemChanged(0)
+          }
+
+          /**
+           * Animated shield: glowing gradient, pulse rings, aur check / alert mark.
+           * [playIntro] se outline draw hoti hai, phir fill, phir check.
+           */
+          class ShieldView @JvmOverloads constructor(
+              context: Context,
+              attrs: AttributeSet? = null
+          ) : View(context, attrs) {
+
+              enum class State { SAFE, ALERT, OFF }
+
+              var state: State = State.SAFE
+                  set(value) {
+                      if (field == value) return
+                      field = value
+                      updateShaders()
+                      restartPulse()
+                      invalidate()
+                  }
+
+              private var outline = 1f
+              private var fill = 1f
+              private var mark = 1f
+              private var pulse = 0f
+
+              private val shieldSrc = Path().apply {
+                  moveTo(12f, 1f); lineTo(3f, 5f); lineTo(3f, 11f)
+                  cubicTo(3f, 16.55f, 6.84f, 21.74f, 12f, 23f)
+                  cubicTo(17.16f, 21.74f, 21f, 16.55f, 21f, 11f)
+                  lineTo(21f, 5f); close()
+              }
+              private val checkSrc = Path().apply { moveTo(7.8f, 12.3f); lineTo(10.8f, 15.3f); lineTo(16.3f, 9.6f) }
+              private val alertSrc = Path().apply { moveTo(12f, 6.8f); lineTo(12f, 13f) }
+
+              private val shield = Path()
+              private val check = Path()
+              private val alert = Path()
+              private val seg = Path()
+              private val alertDot = PointF()
+              private var dotR = 0f
+              private var unit = 1f
+              private var cx = 0f
+              private var cy = 0f
+
+              private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+              }
+              private val markPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; color = Color.WHITE
+              }
+              private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+              private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+
+              private var pulseAnim: ValueAnimator? = null
+
+              private fun colors(): IntArray = when (state) {
+                  State.SAFE -> intArrayOf(0xFF4F8CFF.toInt(), 0xFF22D3EE.toInt())
+                  State.ALERT -> intArrayOf(0xFFFF4D6D.toInt(), 0xFFFF9F43.toInt())
+                  State.OFF -> intArrayOf(0xFF566182.toInt(), 0xFF2A3247.toInt())
+              }
+
+              override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                  unit = min(w, h) * 0.5f / 22f
+                  cx = w / 2f
+                  cy = h / 2f
+                  val m = Matrix().apply {
+                      setScale(unit, unit)
+                      postTranslate(cx - 12f * unit, cy - 12f * unit)
+                  }
+                  shield.set(shieldSrc); shield.transform(m)
+                  check.set(checkSrc); check.transform(m)
+                  alert.set(alertSrc); alert.transform(m)
+                  val pts = floatArrayOf(12f, 16.6f)
+                  m.mapPoints(pts)
+                  alertDot.set(pts[0], pts[1])
+                  dotR = 1.15f * unit
+                  strokePaint.strokeWidth = 0.9f * unit
+                  markPaint.strokeWidth = 1.9f * unit
+                  ringPaint.strokeWidth = 0.28f * unit
+                  updateShaders()
+              }
+
+              private fun updateShaders() {
+                  if (width == 0) return
+                  val c = colors()
+                  val top = cy - 11f * unit
+                  val bottom = cy + 11f * unit
+                  fillPaint.shader = LinearGradient(cx, top, cx, bottom, c[0], c[1], Shader.TileMode.CLAMP)
+                  strokePaint.shader = LinearGradient(
+                      cx, top, cx, bottom,
+                      ColorUtils.blendARGB(c[0], Color.WHITE, 0.45f), c[1], Shader.TileMode.CLAMP
+                  )
+                  glowPaint.shader = RadialGradient(
+                      cx, cy, 19f * unit,
+                      ColorUtils.setAlphaComponent(c[0], 120), Color.TRANSPARENT, Shader.TileMode.CLAMP
+                  )
+                  ringPaint.color = c[1]
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  glowPaint.alpha = (255 * fill).toInt()
+                  canvas.drawCircle(cx, cy, 19f * unit, glowPaint)
+
+                  if (state != State.OFF) {
+                      for (i in 0 until 3) {
+                          val p = (pulse + i / 3f) % 1f
+                          ringPaint.alpha = ((1f - p) * 150 * fill).toInt()
+                          canvas.drawCircle(cx, cy, (10f + 9f * p) * unit, ringPaint)
+                      }
+                  }
+
+                  fillPaint.alpha = (255 * fill).toInt()
+                  canvas.drawPath(shield, fillPaint)
+                  drawPartial(canvas, shield, outline, strokePaint)
+
+                  when (state) {
+                      State.ALERT -> {
+                          drawPartial(canvas, alert, mark, markPaint)
+                          if (mark >= 1f) canvas.drawCircle(alertDot.x, alertDot.y, dotR, dotPaint)
+                      }
+                      State.SAFE -> drawPartial(canvas, check, mark, markPaint)
+                      State.OFF -> {
+                          markPaint.alpha = 120
+                          drawPartial(canvas, check, mark, markPaint)
+                          markPaint.alpha = 255
+                      }
+                  }
+              }
+
+              private fun drawPartial(canvas: Canvas, path: Path, t: Float, paint: Paint) {
+                  if (t <= 0f) return
+                  if (t >= 1f) {
+                      canvas.drawPath(path, paint)
+                      return
+                  }
+                  val pm = PathMeasure(path, false)
+                  seg.reset()
+                  pm.getSegment(0f, pm.length * t, seg, true)
+                  canvas.drawPath(seg, paint)
+              }
+
+              /** Cinematic entry: outline draw -> glow fill -> check mark. */
+              fun playIntro(onEnd: () -> Unit) {
+                  outline = 0f; fill = 0f; mark = 0f
+                  invalidate()
+                  fun anim(ms: Long, interp: android.animation.TimeInterpolator, set: (Float) -> Unit) =
+                      ValueAnimator.ofFloat(0f, 1f).apply {
+                          duration = ms
+                          interpolator = interp
+                          addUpdateListener { set(it.animatedValue as Float); invalidate() }
+                      }
+                  AnimatorSet().apply {
+                      playSequentially(
+                          anim(1300, DecelerateInterpolator(1.6f)) { outline = it },
+                          anim(650, DecelerateInterpolator()) { fill = it },
+                          anim(450, DecelerateInterpolator()) { mark = it }
+                      )
+                      startDelay = 250
+                      doOnEnd { onEnd() }
+                      start()
+                  }
+              }
+
+              private fun restartPulse() {
+                  pulseAnim?.cancel()
+                  if (!isAttachedToWindow) return
+                  pulseAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                      duration = if (state == State.ALERT) 1200 else 2800
+                      repeatCount = ValueAnimator.INFINITE
+                      interpolator = LinearInterpolator()
+                      addUpdateListener { pulse = it.animatedValue as Float; invalidate() }
+                      start()
+                  }
+              }
+
+              override fun onAttachedToWindow() {
+                  super.onAttachedToWindow()
+                  restartPulse()
+              }
+
+              override fun onDetachedFromWindow() {
+                  pulseAnim?.cancel()
+                  pulseAnim = null
+                  super.onDetachedFromWindow()
+              }
+          }
+          EOF_FILE_16
+          mkdir -p 'app/src/main/res/anim'
+          cat > 'app/src/main/res/anim/item_enter.xml' <<'EOF_FILE_17'
+          <?xml version="1.0" encoding="utf-8"?>
+          <set xmlns:android="http://schemas.android.com/apk/res/android"
+              android:interpolator="@android:interpolator/decelerate_cubic"
+              android:duration="420">
+              <translate android:fromYDelta="30%" android:toYDelta="0" />
+              <alpha android:fromAlpha="0" android:toAlpha="1" />
+          </set>
+          EOF_FILE_17
+          mkdir -p 'app/src/main/res/anim'
+          cat > 'app/src/main/res/anim/list_enter.xml' <<'EOF_FILE_18'
+          <?xml version="1.0" encoding="utf-8"?>
+          <layoutAnimation xmlns:android="http://schemas.android.com/apk/res/android"
+              android:animation="@anim/item_enter"
+              android:animationOrder="normal"
+              android:delay="12%" />
+          EOF_FILE_18
+          mkdir -p 'app/src/main/res/anim'
+          cat > 'app/src/main/res/anim/scale_in.xml' <<'EOF_FILE_19'
+          <?xml version="1.0" encoding="utf-8"?>
+          <set xmlns:android="http://schemas.android.com/apk/res/android"
+              android:interpolator="@android:interpolator/decelerate_cubic"
+              android:duration="300">
+              <scale android:fromXScale="0.94" android:toXScale="1" android:fromYScale="0.94" android:toYScale="1"
+                  android:pivotX="50%" android:pivotY="50%" />
+              <alpha android:fromAlpha="0.4" android:toAlpha="1" />
+          </set>
+          EOF_FILE_19
+          mkdir -p 'app/src/main/res/anim'
+          cat > 'app/src/main/res/anim/scale_out.xml' <<'EOF_FILE_20'
+          <?xml version="1.0" encoding="utf-8"?>
+          <set xmlns:android="http://schemas.android.com/apk/res/android"
+              android:interpolator="@android:interpolator/decelerate_cubic"
+              android:duration="320">
+              <scale android:fromXScale="1" android:toXScale="0.94" android:fromYScale="1" android:toYScale="0.94"
+                  android:pivotX="50%" android:pivotY="50%" />
+              <alpha android:fromAlpha="1" android:toAlpha="0.4" />
+          </set>
+          EOF_FILE_20
+          mkdir -p 'app/src/main/res/anim'
+          cat > 'app/src/main/res/anim/slide_in_right.xml' <<'EOF_FILE_21'
+          <?xml version="1.0" encoding="utf-8"?>
+          <set xmlns:android="http://schemas.android.com/apk/res/android"
+              android:interpolator="@android:interpolator/decelerate_cubic"
+              android:duration="320">
+              <translate android:fromXDelta="22%" android:toXDelta="0" />
+              <alpha android:fromAlpha="0" android:toAlpha="1" />
+          </set>
+          EOF_FILE_21
+          mkdir -p 'app/src/main/res/anim'
+          cat > 'app/src/main/res/anim/slide_out_right.xml' <<'EOF_FILE_22'
+          <?xml version="1.0" encoding="utf-8"?>
+          <set xmlns:android="http://schemas.android.com/apk/res/android"
+              android:interpolator="@android:interpolator/accelerate_cubic"
+              android:duration="260">
+              <translate android:fromXDelta="0" android:toXDelta="22%" />
+              <alpha android:fromAlpha="1" android:toAlpha="0" />
+          </set>
+          EOF_FILE_22
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_badge.xml' <<'EOF_FILE_23'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:angle="0" android:startColor="@color/primary" android:endColor="@color/accent" />
+              <corners android:radius="100dp" />
+          </shape>
+          EOF_FILE_23
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_btn.xml' <<'EOF_FILE_24'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:angle="0" android:startColor="@color/primary" android:endColor="@color/accent" />
+              <corners android:radius="100dp" />
+          </shape>
+          EOF_FILE_24
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_btn_small.xml' <<'EOF_FILE_25'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:angle="0" android:startColor="@color/primary" android:endColor="@color/primary_deep" />
+              <corners android:radius="100dp" />
+          </shape>
+          EOF_FILE_25
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_bubble_in.xml' <<'EOF_FILE_26'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="@color/surface2" />
+              <corners android:topLeftRadius="20dp" android:topRightRadius="20dp"
+                  android:bottomRightRadius="20dp" android:bottomLeftRadius="6dp" />
+          </shape>
+          EOF_FILE_26
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_bubble_out.xml' <<'EOF_FILE_27'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:angle="315" android:startColor="@color/primary" android:endColor="@color/primary_deep" />
+              <corners android:topLeftRadius="20dp" android:topRightRadius="20dp"
+                  android:bottomRightRadius="6dp" android:bottomLeftRadius="20dp" />
+          </shape>
+          EOF_FILE_27
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_card.xml' <<'EOF_FILE_28'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="@color/surface" />
+              <corners android:radius="22dp" />
+              <stroke android:width="1dp" android:color="@color/stroke" />
+          </shape>
+          EOF_FILE_28
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_chip_danger.xml' <<'EOF_FILE_29'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#22FF4D6D" />
+              <corners android:radius="100dp" />
+          </shape>
+          EOF_FILE_29
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_chip_dim.xml' <<'EOF_FILE_30'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="@color/surface2" />
+              <corners android:radius="100dp" />
+          </shape>
+          EOF_FILE_30
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_chip_ok.xml' <<'EOF_FILE_31'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#1F2EE59D" />
+              <corners android:radius="100dp" />
+              <stroke android:width="1dp" android:color="#552EE59D" />
+          </shape>
+          EOF_FILE_31
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_hero.xml' <<'EOF_FILE_32'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:angle="315" android:startColor="#FF1D3270" android:centerColor="#FF14204A" android:endColor="#FF0E1430" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#FF2C3F7A" />
+          </shape>
+          EOF_FILE_32
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_hero_alert.xml' <<'EOF_FILE_33'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:angle="315" android:startColor="#FF5A1630" android:centerColor="#FF2E0F22" android:endColor="#FF170C18" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#FF7A2340" />
+          </shape>
+          EOF_FILE_33
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_icon_btn.xml' <<'EOF_FILE_34'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+              <solid android:color="@color/surface2" />
+              <stroke android:width="1dp" android:color="@color/stroke" />
+          </shape>
+          EOF_FILE_34
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_icon_tile.xml' <<'EOF_FILE_35'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:angle="315" android:startColor="#334F8CFF" android:endColor="#1A22D3EE" />
+              <corners android:radius="14dp" />
+          </shape>
+          EOF_FILE_35
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_input.xml' <<'EOF_FILE_36'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="@color/surface2" />
+              <corners android:radius="26dp" />
+              <stroke android:width="1dp" android:color="@color/stroke" />
+          </shape>
+          EOF_FILE_36
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_intro.xml' <<'EOF_FILE_37'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:type="radial" android:gradientRadius="520dp" android:centerX="0.5" android:centerY="0.32"
+                  android:startColor="#FF1A2C63" android:centerColor="#FF0E1534" android:endColor="@color/bg" />
+          </shape>
+          EOF_FILE_37
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_send.xml' <<'EOF_FILE_38'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+              <gradient android:angle="315" android:startColor="@color/primary" android:endColor="@color/accent" />
+          </shape>
+          EOF_FILE_38
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_stat.xml' <<'EOF_FILE_39'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#14FFFFFF" />
+              <corners android:radius="16dp" />
+          </shape>
+          EOF_FILE_39
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_warn_bar.xml' <<'EOF_FILE_40'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#22FF9F43" />
+              <corners android:radius="14dp" />
+          </shape>
+          EOF_FILE_40
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_add.xml' <<'EOF_FILE_41'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF" android:pathData="M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
+          </vector>
+          EOF_FILE_41
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_back.xml' <<'EOF_FILE_42'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF" android:pathData="M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z" />
+          </vector>
+          EOF_FILE_42
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_bolt.xml' <<'EOF_FILE_43'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF" android:pathData="M7,2v11h3v9l7,-12h-4l4,-8z" />
+          </vector>
+          EOF_FILE_43
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_check.xml' <<'EOF_FILE_44'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF" android:pathData="M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z" />
+          </vector>
+          EOF_FILE_44
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_history.xml' <<'EOF_FILE_45'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF" android:pathData="M13,3c-4.97,0 -9,4.03 -9,9H1l3.89,3.89 0.07,0.14L9,12H6c0,-3.87 3.13,-7 7,-7s7,3.13 7,7 -3.13,7 -7,7c-1.93,0 -3.68,-0.79 -4.94,-2.06l-1.42,1.42C8.27,19.99 10.51,21 13,21c4.97,0 9,-4.03 9,-9s-4.03,-9 -9,-9zM12,8v5l4.28,2.54 0.72,-1.21 -3.5,-2.08V8H12z" />
+          </vector>
+          EOF_FILE_45
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_launcher_bg.xml' <<'EOF_FILE_46'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:type="radial" android:gradientRadius="80dp" android:centerX="0.5" android:centerY="0.4"
+                  android:startColor="#FF1D3270" android:endColor="#FF0A0E1A" />
+          </shape>
+          EOF_FILE_46
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_launcher_foreground.xml' <<'EOF_FILE_47'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <group android:scaleX="2.1" android:scaleY="2.1" android:translateX="28.8" android:translateY="28.8">
+                  <path android:pathData="M12,1L3,5v6c0,5.55 3.84,10.74 9,12 5.16,-1.26 9,-6.45 9,-12V5l-9,-4z">
+                      <aapt:attr xmlns:aapt="http://schemas.android.com/aapt" name="android:fillColor">
+                          <gradient android:type="linear" android:startX="12" android:startY="1" android:endX="12" android:endY="23"
+                              android:startColor="#FF6FA2FF" android:endColor="#FF22D3EE" />
+                      </aapt:attr>
+                  </path>
+                  <path android:fillColor="#FFFFFFFF"
+                      android:pathData="M10.3,16.2l-3.6,-3.6 1.3,-1.3 2.3,2.3 5.7,-5.7 1.3,1.3z" />
+              </group>
+          </vector>
+          EOF_FILE_47
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_send.xml' <<'EOF_FILE_48'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF" android:pathData="M2.01,21L23,12 2.01,3 2,10l15,2 -15,2z" />
+          </vector>
+          EOF_FILE_48
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_settings.xml' <<'EOF_FILE_49'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF" android:pathData="M19.14,12.94c0.04,-0.3 0.06,-0.61 0.06,-0.94c0,-0.32 -0.02,-0.64 -0.07,-0.94l2.03,-1.58c0.18,-0.14 0.23,-0.41 0.12,-0.61l-1.92,-3.32c-0.12,-0.22 -0.37,-0.29 -0.59,-0.22l-2.39,0.96c-0.5,-0.38 -1.03,-0.7 -1.62,-0.94L14.4,2.81c-0.04,-0.24 -0.24,-0.41 -0.48,-0.41h-3.84c-0.24,0 -0.43,0.17 -0.47,0.41L9.25,5.35C8.66,5.59 8.12,5.92 7.63,6.29L5.24,5.33c-0.22,-0.08 -0.47,0 -0.59,0.22L2.74,8.87C2.62,9.08 2.66,9.34 2.86,9.48l2.03,1.58C4.84,11.36 4.8,11.69 4.8,12s0.02,0.64 0.07,0.94l-2.03,1.58c-0.18,0.14 -0.23,0.41 -0.12,0.61l1.92,3.32c0.12,0.22 0.37,0.29 0.59,0.22l2.39,-0.96c0.5,0.38 1.03,0.7 1.62,0.94l0.36,2.54c0.05,0.24 0.24,0.41 0.48,0.41h3.84c0.24,0 0.44,-0.17 0.47,-0.41l0.36,-2.54c0.59,-0.24 1.13,-0.56 1.62,-0.94l2.39,0.96c0.22,0.08 0.47,0 0.59,-0.22l1.92,-3.32c0.12,-0.22 0.07,-0.47 -0.12,-0.61L19.14,12.94zM12,15.6c-1.98,0 -3.6,-1.62 -3.6,-3.6s1.62,-3.6 3.6,-3.6s3.6,1.62 3.6,3.6S13.98,15.6 12,15.6z" />
+          </vector>
+          EOF_FILE_49
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_shield.xml' <<'EOF_FILE_50'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF" android:pathData="M12,1L3,5v6c0,5.55 3.84,10.74 9,12 5.16,-1.26 9,-6.45 9,-12V5l-9,-4z" />
+          </vector>
+          EOF_FILE_50
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_stat_shield.xml' <<'EOF_FILE_51'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF" android:pathData="M12,1L3,5v6c0,5.55 3.84,10.74 9,12 5.16,-1.26 9,-6.45 9,-12V5l-9,-4zM10,17l-4,-4 1.41,-1.41L10,14.17l6.59,-6.59L18,9l-8,8z" />
+          </vector>
+          EOF_FILE_51
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/ic_trash.xml' <<'EOF_FILE_52'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF" android:pathData="M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z" />
+          </vector>
+          EOF_FILE_52
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/activity_blocked.xml' <<'EOF_FILE_53'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@color/bg"
+              android:orientation="vertical">
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal"
+                  android:paddingHorizontal="14dp"
+                  android:paddingTop="14dp"
+                  android:paddingBottom="6dp">
+
+                  <ImageView
+                      android:id="@+id/back"
+                      style="@style/IconBtn"
+                      android:contentDescription="@null"
+                      android:src="@drawable/ic_back" />
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="14dp"
+                      android:layout_weight="1"
+                      android:orientation="vertical">
+
+                      <TextView
+                          style="@style/T.Display"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="@string/blocked_title"
+                          android:textSize="22sp" />
+                      <TextView style="@style/T.Sub" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/blocked_sub" />
+                  </LinearLayout>
+                  <ImageView android:id="@+id/clear" style="@style/IconBtn" android:contentDescription="@string/clear" android:src="@drawable/ic_trash" />
+              </LinearLayout>
+              <FrameLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent">
+
+                  <androidx.recyclerview.widget.RecyclerView
+                      android:id="@+id/list"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent"
+                      android:clipToPadding="false"
+                      android:layoutAnimation="@anim/list_enter"
+                      android:paddingHorizontal="14dp"
+                      android:paddingBottom="24dp" />
+
+                  <LinearLayout
+                      android:id="@+id/empty"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent"
+                      android:gravity="center"
+                      android:orientation="vertical"
+                      android:padding="40dp"
+                      android:visibility="gone">
+
+                      <com.smsshield.app.ShieldView
+                          android:layout_width="160dp"
+                          android:layout_height="160dp" />
+
+                      <TextView
+                          style="@style/T.Sub"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="8dp"
+                          android:gravity="center"
+                          android:text="@string/blocked_empty"
+                          android:textSize="15sp" />
+                  </LinearLayout>
+              </FrameLayout>
+          </LinearLayout>
+          EOF_FILE_53
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/activity_conversation.xml' <<'EOF_FILE_54'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@color/bg"
+              android:orientation="vertical">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:background="@color/surface"
+                  android:elevation="4dp"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal"
+                  android:paddingHorizontal="12dp"
+                  android:paddingVertical="10dp">
+
+                  <ImageView
+                      android:id="@+id/back"
+                      style="@style/IconBtn"
+                      android:contentDescription="@null"
+                      android:src="@drawable/ic_back" />
+
+                  <TextView
+                      android:id="@+id/avatar"
+                      android:layout_width="42dp"
+                      android:layout_height="42dp"
+                      android:layout_marginStart="12dp"
+                      android:gravity="center"
+                      android:textColor="@color/white"
+                      android:textSize="17sp"
+                      android:textStyle="bold" />
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="12dp"
+                      android:layout_weight="1"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:id="@+id/name"
+                          style="@style/T.Title"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:ellipsize="end"
+                          android:maxLines="1" />
+
+                      <TextView
+                          android:id="@+id/sub"
+                          style="@style/T.Sub"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:textSize="12sp" />
+                  </LinearLayout>
+              </LinearLayout>
+
+              <EditText
+                  android:id="@+id/number"
+                  android:layout_width="match_parent"
+                  android:layout_height="52dp"
+                  android:layout_marginHorizontal="14dp"
+                  android:layout_marginTop="12dp"
+                  android:autofillHints="phone"
+                  android:background="@drawable/bg_input"
+                  android:hint="@string/number_hint"
+                  android:inputType="phone"
+                  android:paddingHorizontal="20dp"
+                  android:textColor="@color/text"
+                  android:textColorHint="@color/subtext"
+                  android:visibility="gone" />
+
+              <androidx.recyclerview.widget.RecyclerView
+                  android:id="@+id/messages"
+                  android:layout_width="match_parent"
+                  android:layout_height="0dp"
+                  android:layout_weight="1"
+                  android:clipToPadding="false"
+                  android:paddingHorizontal="12dp"
+                  android:paddingVertical="10dp" />
+
+              <TextView
+                  android:id="@+id/notDefaultBar"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginHorizontal="14dp"
+                  android:background="@drawable/bg_warn_bar"
+                  android:gravity="center"
+                  android:padding="10dp"
+                  android:text="@string/not_default_bar"
+                  android:textColor="@color/warn"
+                  android:textSize="13sp"
+                  android:visibility="gone" />
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="bottom"
+                  android:orientation="horizontal"
+                  android:padding="12dp">
+
+                  <EditText
+                      android:id="@+id/input"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:background="@drawable/bg_input"
+                      android:hint="@string/message_hint"
+                      android:importantForAutofill="no"
+                      android:inputType="textMultiLine|textCapSentences"
+                      android:maxLines="5"
+                      android:minHeight="52dp"
+                      android:paddingHorizontal="20dp"
+                      android:paddingVertical="14dp"
+                      android:textColor="@color/text"
+                      android:textColorHint="@color/subtext"
+                      android:textSize="15sp" />
+
+                  <ImageView
+                      android:id="@+id/send"
+                      android:layout_width="52dp"
+                      android:layout_height="52dp"
+                      android:layout_marginStart="10dp"
+                      android:background="@drawable/bg_send"
+                      android:clickable="true"
+                      android:contentDescription="@null"
+                      android:focusable="true"
+                      android:foreground="?attr/selectableItemBackgroundBorderless"
+                      android:paddingStart="16dp"
+                      android:paddingTop="14dp"
+                      android:paddingEnd="12dp"
+                      android:paddingBottom="14dp"
+                      android:src="@drawable/ic_send" />
+              </LinearLayout>
+          </LinearLayout>
+          EOF_FILE_54
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/activity_intro.xml' <<'EOF_FILE_55'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/bg_intro"
+              android:gravity="center_horizontal"
+              android:orientation="vertical"
+              android:paddingHorizontal="28dp"
+              android:paddingTop="48dp"
+              android:paddingBottom="32dp">
+
+              <View
+                  android:layout_width="1dp"
+                  android:layout_height="0dp"
+                  android:layout_weight="1" />
+
+              <com.smsshield.app.ShieldView
+                  android:id="@+id/introShield"
+                  android:layout_width="260dp"
+                  android:layout_height="260dp" />
+
+              <TextView
+                  android:id="@+id/introTitle"
+                  style="@style/T.Display"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="8dp"
+                  android:alpha="0"
+                  android:letterSpacing="0.6"
+                  android:text="@string/app_name"
+                  android:textSize="38sp"
+                  android:translationY="30dp" />
+
+              <TextView
+                  android:id="@+id/introTagline"
+                  style="@style/T.Sub"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="10dp"
+                  android:alpha="0"
+                  android:gravity="center"
+                  android:text="@string/intro_tagline"
+                  android:textSize="15sp"
+                  android:translationY="20dp" />
+
+              <LinearLayout
+                  android:id="@+id/introFeatures"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="32dp"
+                  android:alpha="0"
+                  android:background="@drawable/bg_card"
+                  android:orientation="vertical"
+                  android:padding="18dp"
+                  android:translationY="24dp">
+
+                  <TextView
+                      style="@style/T.Body"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:drawableStart="@drawable/ic_check"
+                      android:drawablePadding="12dp"
+                      android:drawableTint="@color/success"
+                      android:gravity="center_vertical"
+                      android:text="@string/intro_f1" />
+
+                  <TextView
+                      style="@style/T.Body"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="12dp"
+                      android:drawableStart="@drawable/ic_check"
+                      android:drawablePadding="12dp"
+                      android:drawableTint="@color/success"
+                      android:gravity="center_vertical"
+                      android:text="@string/intro_f2" />
+
+                  <TextView
+                      style="@style/T.Body"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="12dp"
+                      android:drawableStart="@drawable/ic_check"
+                      android:drawablePadding="12dp"
+                      android:drawableTint="@color/success"
+                      android:gravity="center_vertical"
+                      android:text="@string/intro_f3" />
+              </LinearLayout>
+
+              <View
+                  android:layout_width="1dp"
+                  android:layout_height="0dp"
+                  android:layout_weight="1" />
+
+              <TextView
+                  android:id="@+id/introStart"
+                  android:layout_width="match_parent"
+                  android:layout_height="58dp"
+                  android:alpha="0"
+                  android:background="@drawable/bg_btn"
+                  android:clickable="true"
+                  android:focusable="true"
+                  android:foreground="?attr/selectableItemBackground"
+                  android:gravity="center"
+                  android:text="@string/intro_start"
+                  android:textColor="@color/white"
+                  android:textSize="17sp"
+                  android:textStyle="bold"
+                  android:translationY="24dp" />
+          </LinearLayout>
+          EOF_FILE_55
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/activity_main.xml' <<'EOF_FILE_56'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@color/bg">
+
+              <androidx.recyclerview.widget.RecyclerView
+                  android:id="@+id/list"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:clipToPadding="false"
+                  android:layoutAnimation="@anim/list_enter"
+                  android:paddingBottom="110dp" />
+
+              <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+                  android:id="@+id/fab"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="bottom|end"
+                  android:layout_margin="20dp"
+                  android:text="@string/new_message"
+                  android:textColor="@color/white"
+                  android:textStyle="bold"
+                  app:backgroundTint="@color/primary"
+                  app:icon="@drawable/ic_add"
+                  app:iconTint="@color/white"
+                  xmlns:app="http://schemas.android.com/apk/res-auto" />
+          </FrameLayout>
+          EOF_FILE_56
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/activity_settings.xml' <<'EOF_FILE_57'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@color/bg"
+              android:orientation="vertical">
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal"
+                  android:paddingHorizontal="14dp"
+                  android:paddingTop="14dp"
+                  android:paddingBottom="6dp">
+
+                  <ImageView
+                      android:id="@+id/back"
+                      style="@style/IconBtn"
+                      android:contentDescription="@null"
+                      android:src="@drawable/ic_back" />
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="14dp"
+                      android:layout_weight="1"
+                      android:orientation="vertical">
+
+                      <TextView
+                          style="@style/T.Display"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="@string/settings"
+                          android:textSize="22sp" />
+
+                  </LinearLayout>
+
+              </LinearLayout>
+              <ScrollView
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent">
+
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:orientation="vertical"
+                      android:paddingHorizontal="18dp"
+                      android:paddingBottom="32dp">
+
+                      <!-- Shield on/off -->
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="12dp"
+                          android:background="@drawable/bg_card"
+                          android:gravity="center_vertical"
+                          android:orientation="horizontal"
+                          android:padding="18dp">
+
+                          <LinearLayout
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:orientation="vertical">
+
+                              <TextView
+                                  style="@style/T.Title"
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:text="@string/shield_enabled" />
+
+                              <TextView
+                                  style="@style/T.Sub"
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:layout_marginTop="3dp"
+                                  android:text="@string/shield_enabled_sub" />
+                          </LinearLayout>
+
+                          <com.google.android.material.materialswitch.MaterialSwitch
+                              android:id="@+id/enabled"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content" />
+                      </LinearLayout>
+
+                      <TextView
+                          style="@style/T.Label"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginStart="4dp"
+                          android:layout_marginTop="24dp"
+                          android:text="@string/sensitivity" />
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="12dp"
+                          android:background="@drawable/bg_card"
+                          android:orientation="vertical"
+                          android:padding="18dp">
+
+                          <LinearLayout
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:orientation="horizontal">
+
+                              <TextView
+                                  style="@style/T.Body"
+                                  android:layout_width="0dp"
+                                  android:layout_height="wrap_content"
+                                  android:layout_weight="1"
+                                  android:text="@string/threshold_label" />
+
+                              <TextView
+                                  android:id="@+id/thresholdValue"
+                                  style="@style/T.Title"
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:textColor="@color/accent" />
+                          </LinearLayout>
+
+                          <com.google.android.material.slider.Slider
+                              android:id="@+id/threshold"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:stepSize="1"
+                              android:valueFrom="2"
+                              android:valueTo="10"
+                              android:value="4"
+                              app:labelBehavior="gone" />
+
+                          <LinearLayout
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="8dp"
+                              android:orientation="horizontal">
+
+                              <TextView
+                                  style="@style/T.Body"
+                                  android:layout_width="0dp"
+                                  android:layout_height="wrap_content"
+                                  android:layout_weight="1"
+                                  android:text="@string/window_label" />
+
+                              <TextView
+                                  android:id="@+id/windowValue"
+                                  style="@style/T.Title"
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:textColor="@color/accent" />
+                          </LinearLayout>
+
+                          <com.google.android.material.slider.Slider
+                              android:id="@+id/window"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:stepSize="1"
+                              android:valueFrom="1"
+                              android:valueTo="10"
+                              android:value="2"
+                              app:labelBehavior="gone" />
+
+                          <TextView
+                              style="@style/T.Sub"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="4dp"
+                              android:text="@string/settings_help" />
+                      </LinearLayout>
+
+                      <TextView
+                          style="@style/T.Label"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginStart="4dp"
+                          android:layout_marginTop="24dp"
+                          android:text="@string/whitelist_title" />
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="12dp"
+                          android:background="@drawable/bg_card"
+                          android:orientation="vertical"
+                          android:padding="18dp">
+
+                          <TextView
+                              style="@style/T.Sub"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:text="@string/whitelist_sub" />
+
+                          <EditText
+                              android:id="@+id/whitelist"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="12dp"
+                              android:background="@drawable/bg_input"
+                              android:hint="@string/whitelist_hint"
+                              android:importantForAutofill="no"
+                              android:inputType="textMultiLine|textNoSuggestions"
+                              android:minHeight="52dp"
+                              android:paddingHorizontal="18dp"
+                              android:paddingVertical="14dp"
+                              android:textColor="@color/text"
+                              android:textColorHint="@color/subtext" />
+                      </LinearLayout>
+
+                      <TextView
+                          style="@style/T.Label"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginStart="4dp"
+                          android:layout_marginTop="24dp"
+                          android:text="@string/about_title" />
+
+                      <TextView
+                          style="@style/T.Sub"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="12dp"
+                          android:background="@drawable/bg_card"
+                          android:padding="18dp"
+                          android:text="@string/about_text" />
+                  </LinearLayout>
+              </ScrollView>
+          </LinearLayout>
+          EOF_FILE_57
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/item_blocked.xml' <<'EOF_FILE_58'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:layout_marginTop="10dp"
+              android:background="@drawable/bg_card"
+              android:clickable="true"
+              android:focusable="true"
+              android:foreground="?attr/selectableItemBackground"
+              android:orientation="horizontal"
+              android:padding="16dp">
+
+              <TextView
+                  android:id="@+id/avatar"
+                  android:layout_width="42dp"
+                  android:layout_height="42dp"
+                  android:gravity="center"
+                  android:textColor="@color/white"
+                  android:textSize="16sp"
+                  android:textStyle="bold" />
+
+              <LinearLayout
+                  android:layout_width="0dp"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="14dp"
+                  android:layout_weight="1"
+                  android:orientation="vertical">
+
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:gravity="center_vertical"
+                      android:orientation="horizontal">
+
+                      <TextView
+                          android:id="@+id/title"
+                          style="@style/T.Title"
+                          android:layout_width="0dp"
+                          android:layout_height="wrap_content"
+                          android:layout_weight="1"
+                          android:ellipsize="end"
+                          android:maxLines="1"
+                          android:textSize="15sp" />
+
+                      <TextView
+                          android:id="@+id/mode"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginStart="8dp"
+                          android:background="@drawable/bg_chip_danger"
+                          android:paddingHorizontal="9dp"
+                          android:paddingVertical="3dp"
+                          android:textColor="@color/danger"
+                          android:textSize="11sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+
+                  <TextView
+                      android:id="@+id/body"
+                      style="@style/T.Sub"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="6dp"
+                      android:maxLines="6"
+                      android:textColor="@color/text"
+                      android:textSize="14sp" />
+
+                  <TextView
+                      android:id="@+id/date"
+                      style="@style/T.Sub"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="6dp"
+                      android:textSize="12sp" />
+              </LinearLayout>
+          </LinearLayout>
+          EOF_FILE_58
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/item_conversation.xml' <<'EOF_FILE_59'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:background="?attr/selectableItemBackground"
+              android:gravity="center_vertical"
+              android:orientation="horizontal"
+              android:paddingHorizontal="20dp"
+              android:paddingVertical="12dp">
+
+              <TextView
+                  android:id="@+id/avatar"
+                  android:layout_width="50dp"
+                  android:layout_height="50dp"
+                  android:gravity="center"
+                  android:textColor="@color/white"
+                  android:textSize="19sp"
+                  android:textStyle="bold" />
+
+              <LinearLayout
+                  android:layout_width="0dp"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="14dp"
+                  android:layout_weight="1"
+                  android:orientation="vertical">
+
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:gravity="center_vertical"
+                      android:orientation="horizontal">
+
+                      <TextView
+                          android:id="@+id/title"
+                          style="@style/T.Body"
+                          android:layout_width="0dp"
+                          android:layout_height="wrap_content"
+                          android:layout_weight="1"
+                          android:ellipsize="end"
+                          android:maxLines="1"
+                          android:textSize="16sp" />
+
+                      <TextView
+                          android:id="@+id/date"
+                          style="@style/T.Sub"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginStart="8dp"
+                          android:textSize="12sp" />
+                  </LinearLayout>
+
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="3dp"
+                      android:gravity="center_vertical"
+                      android:orientation="horizontal">
+
+                      <TextView
+                          android:id="@+id/snippet"
+                          style="@style/T.Sub"
+                          android:layout_width="0dp"
+                          android:layout_height="wrap_content"
+                          android:layout_weight="1"
+                          android:ellipsize="end"
+                          android:maxLines="2"
+                          android:textColor="@color/text"
+                          android:textSize="14sp" />
+
+                      <TextView
+                          android:id="@+id/badge"
+                          android:layout_width="wrap_content"
+                          android:layout_height="22dp"
+                          android:layout_marginStart="10dp"
+                          android:background="@drawable/bg_badge"
+                          android:gravity="center"
+                          android:minWidth="22dp"
+                          android:paddingHorizontal="7dp"
+                          android:textColor="@color/white"
+                          android:textSize="11sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+              </LinearLayout>
+          </LinearLayout>
+          EOF_FILE_59
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/item_msg_in.xml' <<'EOF_FILE_60'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:gravity="start"
+              android:orientation="vertical"
+              android:paddingVertical="3dp"
+              android:paddingEnd="48dp">
+
+              <TextView
+                  android:id="@+id/body"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:autoLink="web|phone"
+                  android:background="@drawable/bg_bubble_in"
+                  android:lineSpacingMultiplier="1.1"
+                  android:paddingHorizontal="15dp"
+                  android:paddingVertical="10dp"
+                  android:textColor="@color/text"
+                  android:textColorLink="@color/accent"
+                  android:textIsSelectable="true"
+                  android:textSize="15.5sp" />
+
+              <TextView
+                  android:id="@+id/meta"
+                  style="@style/T.Sub"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="8dp"
+                  android:layout_marginTop="3dp"
+                  android:textSize="11sp" />
+          </LinearLayout>
+          EOF_FILE_60
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/item_msg_out.xml' <<'EOF_FILE_61'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:gravity="end"
+              android:orientation="vertical"
+              android:paddingVertical="3dp"
+              android:paddingStart="48dp">
+
+              <TextView
+                  android:id="@+id/body"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:autoLink="web|phone"
+                  android:background="@drawable/bg_bubble_out"
+                  android:lineSpacingMultiplier="1.1"
+                  android:paddingHorizontal="15dp"
+                  android:paddingVertical="10dp"
+                  android:textColor="@color/white"
+                  android:textColorLink="#FFD6F7FF"
+                  android:textIsSelectable="true"
+                  android:textSize="15.5sp" />
+
+              <TextView
+                  android:id="@+id/meta"
+                  style="@style/T.Sub"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginEnd="8dp"
+                  android:layout_marginTop="3dp"
+                  android:textSize="11sp" />
+          </LinearLayout>
+          EOF_FILE_61
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/view_dashboard.xml' <<'EOF_FILE_62'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:orientation="vertical"
+              android:paddingHorizontal="18dp"
+              android:paddingTop="20dp">
+
+              <!-- Top bar -->
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal">
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:orientation="vertical">
+
+                      <TextView
+                          style="@style/T.Label"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="@string/intro_start"
+                          android:visibility="gone" />
+
+                      <TextView
+                          style="@style/T.Display"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="@string/app_name" />
+                  </LinearLayout>
+
+                  <ImageView
+                      android:id="@+id/btnHistory"
+                      style="@style/IconBtn"
+                      android:contentDescription="@string/blocked_title"
+                      android:src="@drawable/ic_history" />
+
+                  <ImageView
+                      android:id="@+id/btnSettings"
+                      style="@style/IconBtn"
+                      android:layout_marginStart="10dp"
+                      android:contentDescription="@string/settings"
+                      android:src="@drawable/ic_settings" />
+              </LinearLayout>
+
+              <!-- Hero -->
+              <LinearLayout
+                  android:id="@+id/hero"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="18dp"
+                  android:background="@drawable/bg_hero"
+                  android:orientation="vertical"
+                  android:padding="18dp">
+
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:gravity="center_vertical"
+                      android:orientation="horizontal">
+
+                      <com.smsshield.app.ShieldView
+                          android:id="@+id/heroShield"
+                          android:layout_width="118dp"
+                          android:layout_height="118dp"
+                          android:layout_marginStart="-10dp" />
+
+                      <LinearLayout
+                          android:layout_width="0dp"
+                          android:layout_height="wrap_content"
+                          android:layout_weight="1"
+                          android:layout_marginStart="4dp"
+                          android:orientation="vertical">
+
+                          <TextView
+                              android:id="@+id/statusTitle"
+                              style="@style/T.Title"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:textColor="@color/white"
+                              android:textSize="21sp" />
+
+                          <TextView
+                              android:id="@+id/statusSub"
+                              style="@style/T.Sub"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="6dp"
+                              android:textColor="#CCDCE4F7" />
+                      </LinearLayout>
+                  </LinearLayout>
+
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="14dp"
+                      android:orientation="horizontal">
+
+                      <LinearLayout
+                          android:layout_width="0dp"
+                          android:layout_height="wrap_content"
+                          android:layout_weight="1"
+                          android:background="@drawable/bg_stat"
+                          android:orientation="vertical"
+                          android:padding="12dp">
+
+                          <TextView
+                              android:id="@+id/statTotal"
+                              style="@style/T.Stat"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content" />
+
+                          <TextView
+                              style="@style/T.Sub"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="@string/stat_total"
+                              android:textSize="12sp" />
+                      </LinearLayout>
+
+                      <LinearLayout
+                          android:layout_width="0dp"
+                          android:layout_height="wrap_content"
+                          android:layout_marginHorizontal="10dp"
+                          android:layout_weight="1"
+                          android:background="@drawable/bg_stat"
+                          android:orientation="vertical"
+                          android:padding="12dp">
+
+                          <TextView
+                              android:id="@+id/statToday"
+                              style="@style/T.Stat"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content" />
+
+                          <TextView
+                              style="@style/T.Sub"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="@string/stat_today"
+                              android:textSize="12sp" />
+                      </LinearLayout>
+
+                      <LinearLayout
+                          android:layout_width="0dp"
+                          android:layout_height="wrap_content"
+                          android:layout_weight="1"
+                          android:background="@drawable/bg_stat"
+                          android:orientation="vertical"
+                          android:padding="12dp">
+
+                          <TextView
+                              android:id="@+id/statMode"
+                              style="@style/T.Stat"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content" />
+
+                          <TextView
+                              style="@style/T.Sub"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="@string/stat_mode"
+                              android:textSize="12sp" />
+                      </LinearLayout>
+                  </LinearLayout>
+              </LinearLayout>
+
+              <TextView
+                  style="@style/T.Label"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="4dp"
+                  android:layout_marginTop="26dp"
+                  android:text="@string/modes_label" />
+
+              <!-- Lite card -->
+              <LinearLayout
+                  android:id="@+id/liteCard"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="12dp"
+                  android:background="@drawable/bg_card"
+                  android:clickable="true"
+                  android:focusable="true"
+                  android:foreground="?attr/selectableItemBackground"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal"
+                  android:padding="16dp">
+
+                  <ImageView
+                      android:layout_width="46dp"
+                      android:layout_height="46dp"
+                      android:background="@drawable/bg_icon_tile"
+                      android:importantForAccessibility="no"
+                      android:padding="11dp"
+                      android:src="@drawable/ic_bolt"
+                      app:tint="@color/accent"
+                      xmlns:app="http://schemas.android.com/apk/res-auto" />
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginHorizontal="14dp"
+                      android:layout_weight="1"
+                      android:orientation="vertical">
+
+                      <TextView
+                          style="@style/T.Title"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="@string/lite_name" />
+
+                      <TextView
+                          style="@style/T.Sub"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="3dp"
+                          android:text="@string/lite_desc" />
+                  </LinearLayout>
+
+                  <TextView
+                      android:id="@+id/liteAction"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:paddingHorizontal="14dp"
+                      android:paddingVertical="8dp"
+                      android:textSize="13sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+
+              <!-- Full card -->
+              <LinearLayout
+                  android:id="@+id/fullCard"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="12dp"
+                  android:background="@drawable/bg_card"
+                  android:clickable="true"
+                  android:focusable="true"
+                  android:foreground="?attr/selectableItemBackground"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal"
+                  android:padding="16dp">
+
+                  <ImageView
+                      android:layout_width="46dp"
+                      android:layout_height="46dp"
+                      android:background="@drawable/bg_icon_tile"
+                      android:importantForAccessibility="no"
+                      android:padding="11dp"
+                      android:src="@drawable/ic_shield"
+                      app:tint="@color/primary"
+                      xmlns:app="http://schemas.android.com/apk/res-auto" />
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginHorizontal="14dp"
+                      android:layout_weight="1"
+                      android:orientation="vertical">
+
+                      <TextView
+                          style="@style/T.Title"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="@string/full_name" />
+
+                      <TextView
+                          style="@style/T.Sub"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="3dp"
+                          android:text="@string/full_desc" />
+                  </LinearLayout>
+
+                  <TextView
+                      android:id="@+id/fullAction"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:paddingHorizontal="14dp"
+                      android:paddingVertical="8dp"
+                      android:textSize="13sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+
+              <TextView
+                  android:id="@+id/inboxTitle"
+                  style="@style/T.Label"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="4dp"
+                  android:layout_marginTop="28dp"
+                  android:layout_marginBottom="6dp" />
+
+              <TextView
+                  android:id="@+id/inboxHint"
+                  style="@style/T.Sub"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="6dp"
+                  android:background="@drawable/bg_card"
+                  android:gravity="center"
+                  android:padding="22dp" />
+          </LinearLayout>
+          EOF_FILE_62
+          mkdir -p 'app/src/main/res/mipmap-anydpi-v26'
+          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml' <<'EOF_FILE_63'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_bg" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+              <monochrome android:drawable="@drawable/ic_launcher_foreground" />
+          </adaptive-icon>
+          EOF_FILE_63
+          mkdir -p 'app/src/main/res/values'
+          cat > 'app/src/main/res/values/colors.xml' <<'EOF_FILE_64'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="bg">#FF0A0E1A</color>
+              <color name="surface">#FF111729</color>
+              <color name="surface2">#FF1A2238</color>
+              <color name="stroke">#FF232D48</color>
+              <color name="primary">#FF4F8CFF</color>
+              <color name="primary_deep">#FF6A5CFF</color>
+              <color name="accent">#FF22D3EE</color>
+              <color name="danger">#FFFF4D6D</color>
+              <color name="warn">#FFFF9F43</color>
+              <color name="success">#FF2EE59D</color>
+              <color name="text">#FFEEF2FA</color>
+              <color name="subtext">#FF8C96B0</color>
+              <color name="white">#FFFFFFFF</color>
+          </resources>
+          EOF_FILE_64
+          mkdir -p 'app/src/main/res/values'
+          cat > 'app/src/main/res/values/strings.xml' <<'EOF_FILE_65'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">SMS Shield</string>
+              <string name="ch_messages">Messages</string>
+              <string name="ch_guard">Bomber shield alerts</string>
+
+              <!-- Intro -->
+              <string name="intro_tagline">SMS bombing ka ant. Aapka phone, aapka sukoon.</string>
+              <string name="intro_f1">Bomber OTP ki baadh pal bhar mein pakad leta hai</string>
+              <string name="intro_f2">Notification chup, phone shaant</string>
+              <string name="intro_f3">Asli messages par koi asar nahi</string>
+              <string name="intro_start">Shuru karein</string>
+
+              <!-- Dashboard -->
+              <string name="status_safe">Aap surakshit hain</string>
+              <string name="status_safe_full">Full mode · bomber OTP turant delete honge</string>
+              <string name="status_safe_lite">Lite mode · bomber OTP ki notification chup hogi</string>
+              <string name="status_alert">Bombing roki ja rahi hai</string>
+              <string name="status_alert_sub">OTP ki baadh aa rahi hai. Shield sab sambhal raha hai.</string>
+              <string name="status_paused">Shield ruka hua hai</string>
+              <string name="status_paused_sub">Settings mein shield chalu karo</string>
+              <string name="status_setup">Shield setup karo</string>
+              <string name="status_setup_sub">Neeche se Lite ya Full mode chalu karo</string>
+              <string name="stat_total">Total roke</string>
+              <string name="stat_today">Aaj</string>
+              <string name="stat_mode">Mode</string>
+              <string name="mode_full_short">Full</string>
+              <string name="mode_lite_short">Lite</string>
+              <string name="modes_label">Protection modes</string>
+              <string name="lite_name">Lite mode</string>
+              <string name="lite_desc">Default banane ki zaroorat nahi. Bomber OTP ki notification hata deta hai, SMS inbox mein rehte hain.</string>
+              <string name="full_name">Full mode</string>
+              <string name="full_desc">Default SMS app banta hai. Bomber OTP inbox se hi delete, aur poora premium inbox.</string>
+              <string name="chip_active">Active ✓</string>
+              <string name="chip_covered">Full chalu</string>
+              <string name="btn_enable">Chalu karo</string>
+              <string name="btn_make_default">Default banao</string>
+              <string name="inbox_title">Messages</string>
+              <string name="inbox_title_count">Messages · %1$d</string>
+              <string name="inbox_locked">Full mode chalu karne par aapke saare messages yahan dikhenge.</string>
+              <string name="no_messages">Koi message nahi</string>
+              <string name="full_on_toast">Full mode chalu! Ab aap poori tarah surakshit hain.</string>
+              <string name="need_default">Iske liye Full mode (default SMS app) chalu karo</string>
+
+              <string name="lite_title">Lite mode chalu karo</string>
+              <string name="lite_steps">Agle page par SMS Shield ko Notification access do. Bas itna hi.</string>
+              <string name="lite_steps_13">1. \"Notification access kholo\" dabao aur SMS Shield ko ON karo.\n\n2. Agar toggle grey ho ya \"Restricted setting\" likha aaye:\n   \"App info kholo\" dabao → upar ⋮ menu → \"Allow restricted settings\" → phir step 1 dobara.\n\nYeh Google ka rule hai un apps ke liye jo Play Store ke bahar se aaye hain.</string>
+              <string name="open_access">Notification access kholo</string>
+              <string name="open_app_info">App info kholo</string>
+              <string name="full_title">Full mode chalu hai</string>
+              <string name="full_info">SMS Shield aapka default SMS app hai. Bomber OTP inbox mein aate hi delete ho jaate hain.\n\nPurane app par wapas jaana ho to: Settings → Apps → Default apps → SMS app.</string>
+              <string name="open_default_apps">Default apps</string>
+              <string name="ok">Theek hai</string>
+
+              <!-- Conversation -->
+              <string name="new_message">Naya message</string>
+              <string name="new_message_sub">Number likho aur bhejo</string>
+              <string name="sms_label">SMS</string>
+              <string name="number_hint">Mobile number</string>
+              <string name="message_hint">Message likho…</string>
+              <string name="enter_number">Number likho</string>
+              <string name="sending">Bhej rahe hain…</string>
+              <string name="failed">Nahi gaya · dobara bhejo</string>
+              <string name="sent_at">%1$s · ✓</string>
+              <string name="not_default_bar">Message bhejne ke liye Full mode chalu karo</string>
+              <string name="reply">Reply</string>
+              <string name="reply_hint">Reply likho</string>
+
+              <string name="delete_chat_title">Yeh chat delete karein?</string>
+              <string name="delete">Delete</string>
+              <string name="cancel">Cancel</string>
+
+              <!-- Settings -->
+              <string name="settings">Settings</string>
+              <string name="shield_enabled">Bomber shield</string>
+              <string name="shield_enabled_sub">Band karne par koi message nahi roka jayega</string>
+              <string name="sensitivity">Sensitivity</string>
+              <string name="threshold_label">Kitne OTP aane par</string>
+              <string name="window_label">Kitne time ke andar</string>
+              <string name="n_otp">%1$d OTP</string>
+              <string name="n_min">%1$d minute</string>
+              <string name="whitelist_title">Kabhi mat roko</string>
+              <string name="whitelist_sub">Sender ya shabd, comma se alag. Inke OTP kabhi nahi roke jayenge.</string>
+              <string name="whitelist_hint">HDFCBK, SBIINB, Paytm</string>
+              <string name="settings_help">Kam number = zyada sakht. Default: 2 minute mein 4 OTP. Login karte waqt baar-baar \"Resend OTP\" dabana ho to bank ko whitelist mein daal do.</string>
+              <string name="about_title">Play Protect ke baare mein</string>
+              <string name="about_text">Play Store ke bahar se aaye SMS apps ko Google kabhi-kabhi rok deta hai. Install karte waqt \"More details → Install anyway\" chuno. Yeh app internet use hi nahi karta; aapke messages phone se bahar nahi jaate.</string>
+
+              <!-- Blocked -->
+              <string name="blocked_title">Roke gaye OTP</string>
+              <string name="blocked_sub">Tap karke copy karo</string>
+              <string name="blocked_empty">Abhi tak koi bombing nahi hui. Shield nazar rakhe hue hai.</string>
+              <string name="clear">Saaf karo</string>
+              <string name="clear_title">Saari history saaf karein?</string>
+              <string name="copied">Message copy ho gaya</string>
+              <string name="tag_deleted">Deleted</string>
+              <string name="tag_silenced">Silenced</string>
+
+              <string name="bomb_title">SMS bombing roki gayi</string>
+              <string name="bomb_text">Aaj %1$d bomber OTP roke gaye. Dekhne ke liye tap karo.</string>
+          </resources>
+          EOF_FILE_65
+          mkdir -p 'app/src/main/res/values'
+          cat > 'app/src/main/res/values/themes.xml' <<'EOF_FILE_66'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.SmsShield" parent="Theme.Material3.Dark.NoActionBar">
+                  <item name="colorPrimary">@color/primary</item>
+                  <item name="colorOnPrimary">@color/white</item>
+                  <item name="colorPrimaryContainer">#FF1E2F5C</item>
+                  <item name="colorOnPrimaryContainer">@color/text</item>
+                  <item name="colorSecondary">@color/accent</item>
+                  <item name="colorSurface">@color/surface</item>
+                  <item name="colorOnSurface">@color/text</item>
+                  <item name="colorSurfaceVariant">@color/surface2</item>
+                  <item name="colorOnSurfaceVariant">@color/subtext</item>
+                  <item name="android:colorBackground">@color/bg</item>
+                  <item name="android:windowBackground">@color/bg</item>
+                  <item name="android:statusBarColor">@color/bg</item>
+                  <item name="android:navigationBarColor">@color/bg</item>
+                  <item name="android:textColorPrimary">@color/text</item>
+                  <item name="android:textColorSecondary">@color/subtext</item>
+                  <item name="android:windowAnimationStyle">@style/ShieldAnim</item>
+              </style>
+
+              <style name="Theme.SmsShield.Intro">
+                  <item name="android:windowBackground">@drawable/bg_intro</item>
+                  <item name="android:statusBarColor">@android:color/transparent</item>
+                  <item name="android:windowAnimationStyle">@style/FadeAnim</item>
+              </style>
+
+              <style name="ShieldAnim" parent="@android:style/Animation.Activity">
+                  <item name="android:activityOpenEnterAnimation">@anim/slide_in_right</item>
+                  <item name="android:activityOpenExitAnimation">@anim/scale_out</item>
+                  <item name="android:activityCloseEnterAnimation">@anim/scale_in</item>
+                  <item name="android:activityCloseExitAnimation">@anim/slide_out_right</item>
+              </style>
+
+              <style name="FadeAnim" parent="@android:style/Animation.Activity">
+                  <item name="android:activityOpenEnterAnimation">@android:anim/fade_in</item>
+                  <item name="android:activityOpenExitAnimation">@android:anim/fade_out</item>
+                  <item name="android:activityCloseEnterAnimation">@android:anim/fade_in</item>
+                  <item name="android:activityCloseExitAnimation">@android:anim/fade_out</item>
+              </style>
+
+              <!-- Text styles -->
+              <style name="T.Display">
+                  <item name="android:textColor">@color/text</item>
+                  <item name="android:textSize">26sp</item>
+                  <item name="android:textStyle">bold</item>
+                  <item name="android:letterSpacing">0.01</item>
+              </style>
+              <style name="T.Title">
+                  <item name="android:textColor">@color/text</item>
+                  <item name="android:textSize">17sp</item>
+                  <item name="android:textStyle">bold</item>
+              </style>
+              <style name="T.Body">
+                  <item name="android:textColor">@color/text</item>
+                  <item name="android:textSize">15sp</item>
+              </style>
+              <style name="T.Sub">
+                  <item name="android:textColor">@color/subtext</item>
+                  <item name="android:textSize">13sp</item>
+                  <item name="android:lineSpacingMultiplier">1.15</item>
+              </style>
+              <style name="T.Label">
+                  <item name="android:textColor">@color/subtext</item>
+                  <item name="android:textSize">12sp</item>
+                  <item name="android:textStyle">bold</item>
+                  <item name="android:letterSpacing">0.12</item>
+                  <item name="android:textAllCaps">true</item>
+              </style>
+              <style name="T.Stat">
+                  <item name="android:textColor">@color/white</item>
+                  <item name="android:textSize">24sp</item>
+                  <item name="android:textStyle">bold</item>
+              </style>
+
+              <style name="IconBtn">
+                  <item name="android:layout_width">44dp</item>
+                  <item name="android:layout_height">44dp</item>
+                  <item name="android:padding">11dp</item>
+                  <item name="android:background">@drawable/bg_icon_btn</item>
+                  <item name="android:foreground">?attr/selectableItemBackgroundBorderless</item>
+                  <item name="android:clickable">true</item>
+                  <item name="android:focusable">true</item>
+                  <item name="tint">@color/text</item>
+              </style>
+          </resources>
+          EOF_FILE_66
+          mkdir -p '.'
+          cat > 'build.gradle.kts' <<'EOF_FILE_67'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF_FILE_67
+          mkdir -p '.'
+          cat > 'gradle.properties' <<'EOF_FILE_68'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          EOF_FILE_68
+          mkdir -p '.'
+          cat > 'settings.gradle.kts' <<'EOF_FILE_69'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "SmsShield"
+          include(":app")
+          EOF_FILE_69
+      - name: Signing key
+        env:
+          KS_B64: ${{ secrets.KS_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > SmsShield/app/release.jks
+          else
+            keytool -genkeypair -keystore SmsShield/app/release.jks -storetype PKCS12 -alias smsshield -keyalg RSA -keysize 2048 -validity 10000 -storepass "$KS_PASS" -keypass "$KS_PASS" -dname "CN=SMS Shield, C=IN"
+          fi
+      - name: Build APK
+        working-directory: SmsShield
+        run: |
+          gradle assembleRelease --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk ../SmsShield-v2.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SmsShield-v2
+          path: SmsShield-v2.apk
