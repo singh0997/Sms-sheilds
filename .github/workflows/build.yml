@@ -31,8 +31,8 @@ jobs:
                   applicationId = "com.smsshield.app"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 3
-                  versionName = "3.0"
+                  versionCode = 4
+                  versionName = "4.0"
               }
 
               signingConfigs {
@@ -716,10 +716,16 @@ jobs:
                       findViewById(R.id.introStart)
                   )
 
+                  val firstTime = !Prefs.introDone(this)
+                  if (!firstTime) {
+                      // Dobara kholne par: sirf animation, phir apne aap andar
+                      findViewById<View>(R.id.introFeatures).visibility = View.GONE
+                      findViewById<View>(R.id.introStart).visibility = View.GONE
+                      findViewById<View>(R.id.introRoot).setOnClickListener { goHome() }
+                  }
                   findViewById<View>(R.id.introStart).onTap {
                       Prefs.setIntroDone(this)
-                      startActivity(Intent(this, MainActivity::class.java))
-                      finish()
+                      goHome()
                   }
 
                   shield.post {
@@ -737,8 +743,24 @@ jobs:
                                   .setStartDelay(300L + i * 220L).setDuration(650)
                                   .setInterpolator(DecelerateInterpolator(2f)).start()
                           }
+                          if (!firstTime) title.postDelayed({ goHome() }, 1100)
                       }
                   }
+              }
+
+              private var left = false
+
+              private fun goHome() {
+                  if (left || isFinishing) return
+                  left = true
+                  startActivity(
+                      Intent(this, MainActivity::class.java)
+                          .setAction(Intent.ACTION_MAIN)
+                          .putExtra(MainActivity.EXTRA_SKIP_INTRO, true)
+                  )
+                  @Suppress("DEPRECATION")
+                  overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+                  finish()
               }
           }
           EOF_FILE_7
@@ -824,6 +846,10 @@ jobs:
 
           class MainActivity : AppCompatActivity() {
 
+              companion object {
+                  const val EXTRA_SKIP_INTRO = "skip_intro"
+              }
+
               private val io = Executors.newSingleThreadExecutor()
               private val handler = Handler(Looper.getMainLooper())
               private lateinit var header: SingleViewAdapter
@@ -844,26 +870,15 @@ jobs:
               private val notifPerm =
                   registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
-              private val contactsPerm =
-                  registerForActivityResult(ActivityResultContracts.RequestPermission()) { loadInbox() }
-
-              private val roleLauncher =
-                  registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-                      header.refresh()
-                      if (SmsRepo.isDefault(this)) {
-                          Toast.makeText(this, R.string.full_on_toast, Toast.LENGTH_LONG).show()
-                          contactsPerm.launch(Manifest.permission.READ_CONTACTS)
-                          findViewById<View>(R.id.fab).visibility = View.VISIBLE
-                      } else {
-                          defaultFailedDialog()
-                      }
-                      loadInbox()
-                  }
-
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  if (!Prefs.introDone(this)) {
+                  // Har baar launcher se kholne par cinematic intro
+                  if (savedInstanceState == null && intent?.action == Intent.ACTION_MAIN &&
+                      !intent.getBooleanExtra(EXTRA_SKIP_INTRO, false)
+                  ) {
                       startActivity(Intent(this, IntroActivity::class.java))
+                      @Suppress("DEPRECATION")
+                      overridePendingTransition(0, 0)
                       finish()
                       return
                   }
@@ -965,19 +980,7 @@ jobs:
                       else -> "—"
                   }
 
-                  // Lite card
-                  val liteAction = v.findViewById<TextView>(R.id.liteAction)
-                  when {
-                      full -> styleChip(liteAction, R.string.chip_covered, false)
-                      lite -> styleChip(liteAction, R.string.chip_active, true)
-                      else -> styleButton(liteAction, R.string.btn_enable)
-                  }
-                  v.findViewById<View>(R.id.liteCard).onTap { if (!full) liteDialog() }
-
-                  // Full card
-                  val fullAction = v.findViewById<TextView>(R.id.fullAction)
-                  if (full) styleChip(fullAction, R.string.chip_active, true) else styleButton(fullAction, R.string.btn_make_default)
-                  v.findViewById<View>(R.id.fullCard).onTap { if (full) fullInfoDialog() else requestDefault() }
+                  v.findViewById<View>(R.id.hero).onTap { startActivity(Intent(this, SettingsActivity::class.java)) }
 
                   v.findViewById<View>(R.id.btnHistory).onTap { startActivity(Intent(this, BlockedActivity::class.java)) }
                   v.findViewById<View>(R.id.btnSettings).onTap { startActivity(Intent(this, SettingsActivity::class.java)) }
@@ -992,93 +995,6 @@ jobs:
                       inboxTitle.setText(R.string.inbox_title)
                       inboxHint.visibility = View.VISIBLE
                       inboxHint.setText(R.string.inbox_locked)
-                  }
-              }
-
-              private fun styleChip(tv: TextView, text: Int, ok: Boolean) {
-                  tv.setText(text)
-                  tv.setBackgroundResource(if (ok) R.drawable.bg_chip_ok else R.drawable.bg_chip_dim)
-                  tv.setTextColor(ContextCompat.getColor(this, if (ok) R.color.success else R.color.subtext))
-              }
-
-              private fun styleButton(tv: TextView, text: Int) {
-                  tv.setText(text)
-                  tv.setBackgroundResource(R.drawable.bg_btn_small)
-                  tv.setTextColor(ContextCompat.getColor(this, R.color.white))
-              }
-
-              private fun liteDialog() {
-                  val steps = if (Build.VERSION.SDK_INT >= 33) R.string.lite_steps_13 else R.string.lite_steps
-                  MaterialAlertDialogBuilder(this)
-                      .setTitle(R.string.lite_title)
-                      .setMessage(steps)
-                      .setPositiveButton(R.string.open_access) { _, _ -> openListenerSettings() }
-                      .setNeutralButton(R.string.open_app_info) { _, _ ->
-                          startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
-                      }
-                      .show()
-              }
-
-              private fun openListenerSettings() {
-                  try {
-                      if (Build.VERSION.SDK_INT >= 30) {
-                          startActivity(
-                              Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
-                                  Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
-                                  ComponentName(this, ShieldListener::class.java).flattenToString()
-                              )
-                          )
-                          return
-                      }
-                  } catch (e: Exception) {
-                  }
-                  startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-              }
-
-              /** Default nahi bana: restricted setting ya pehle mana kiya hua ho sakta hai. */
-              private fun defaultFailedDialog() {
-                  MaterialAlertDialogBuilder(this)
-                      .setTitle(R.string.default_failed_title)
-                      .setMessage(R.string.default_failed_msg)
-                      .setPositiveButton(R.string.open_default_apps) { _, _ ->
-                          try {
-                              startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
-                          } catch (e: Exception) {
-                          }
-                      }
-                      .setNeutralButton(R.string.open_app_info) { _, _ ->
-                          startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
-                      }
-                      .setNegativeButton(R.string.later, null)
-                      .show()
-              }
-
-              private fun fullInfoDialog() {
-                  MaterialAlertDialogBuilder(this)
-                      .setTitle(R.string.full_title)
-                      .setMessage(R.string.full_info)
-                      .setPositiveButton(R.string.ok, null)
-                      .setNeutralButton(R.string.open_default_apps) { _, _ ->
-                          try {
-                              startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
-                          } catch (e: Exception) {
-                          }
-                      }
-                      .show()
-              }
-
-              private fun requestDefault() {
-                  if (Build.VERSION.SDK_INT >= 29) {
-                      val rm = getSystemService(RoleManager::class.java)
-                      if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_SMS)) {
-                          roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_SMS))
-                      }
-                  } else {
-                      @Suppress("DEPRECATION")
-                      roleLauncher.launch(
-                          Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT)
-                              .putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, packageName)
-                      )
                   }
               }
 
@@ -1169,7 +1085,148 @@ jobs:
           }
           EOF_FILE_9
           mkdir -p 'app/src/main/java/com/smsshield/app'
-          cat > 'app/src/main/java/com/smsshield/app/Notifier.kt' <<'EOF_FILE_10'
+          cat > 'app/src/main/java/com/smsshield/app/ModeController.kt' <<'EOF_FILE_10'
+          package com.smsshield.app
+
+          import android.Manifest
+          import android.app.role.RoleManager
+          import android.content.ComponentName
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Build
+          import android.provider.Settings
+          import android.provider.Telephony
+          import android.view.View
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.content.ContextCompat
+          import com.google.android.material.dialog.MaterialAlertDialogBuilder
+
+          /** Lite / Full mode ke cards aur unke dialogs. Activity ke property ke roop mein banao. */
+          class ModeController(private val act: AppCompatActivity, private val onChanged: () -> Unit) {
+
+              private val contactsPerm =
+                  act.registerForActivityResult(ActivityResultContracts.RequestPermission()) { onChanged() }
+
+              private val roleLauncher =
+                  act.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+                      if (SmsRepo.isDefault(act)) {
+                          Toast.makeText(act, R.string.full_on_toast, Toast.LENGTH_LONG).show()
+                          contactsPerm.launch(Manifest.permission.READ_CONTACTS)
+                      } else {
+                          defaultFailedDialog()
+                      }
+                      onChanged()
+                  }
+
+              fun bind(root: View) {
+                  val full = ShieldState.fullOn(act)
+                  val lite = ShieldState.liteOn(act) && !full
+
+                  val liteAction = root.findViewById<TextView>(R.id.liteAction)
+                  when {
+                      full -> styleChip(liteAction, R.string.chip_covered, false)
+                      lite -> styleChip(liteAction, R.string.chip_active, true)
+                      else -> styleButton(liteAction, R.string.btn_enable)
+                  }
+                  root.findViewById<View>(R.id.liteCard).onTap { if (!full) liteDialog() }
+
+                  val fullAction = root.findViewById<TextView>(R.id.fullAction)
+                  if (full) styleChip(fullAction, R.string.chip_active, true) else styleButton(fullAction, R.string.btn_make_default)
+                  root.findViewById<View>(R.id.fullCard).onTap { if (full) fullInfoDialog() else requestDefault() }
+              }
+
+              private fun styleChip(tv: TextView, text: Int, ok: Boolean) {
+                  tv.setText(text)
+                  tv.setBackgroundResource(if (ok) R.drawable.bg_chip_ok else R.drawable.bg_chip_dim)
+                  tv.setTextColor(ContextCompat.getColor(act, if (ok) R.color.success else R.color.subtext))
+              }
+
+              private fun styleButton(tv: TextView, text: Int) {
+                  tv.setText(text)
+                  tv.setBackgroundResource(R.drawable.bg_btn_small)
+                  tv.setTextColor(ContextCompat.getColor(act, R.color.white))
+              }
+
+              private fun openAppInfo() {
+                  act.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", act.packageName, null)))
+              }
+
+              private fun openDefaultApps() {
+                  try {
+                      act.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                  } catch (e: Exception) {
+                      openAppInfo()
+                  }
+              }
+
+              private fun liteDialog() {
+                  val steps = if (Build.VERSION.SDK_INT >= 33) R.string.lite_steps_13 else R.string.lite_steps
+                  MaterialAlertDialogBuilder(act)
+                      .setTitle(R.string.lite_title)
+                      .setMessage(steps)
+                      .setPositiveButton(R.string.open_access) { _, _ -> openListenerSettings() }
+                      .setNeutralButton(R.string.open_app_info) { _, _ -> openAppInfo() }
+                      .show()
+              }
+
+              private fun openListenerSettings() {
+                  try {
+                      if (Build.VERSION.SDK_INT >= 30) {
+                          act.startActivity(
+                              Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
+                                  Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                                  ComponentName(act, ShieldListener::class.java).flattenToString()
+                              )
+                          )
+                          return
+                      }
+                  } catch (e: Exception) {
+                  }
+                  act.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+              }
+
+              private fun fullInfoDialog() {
+                  MaterialAlertDialogBuilder(act)
+                      .setTitle(R.string.full_title)
+                      .setMessage(R.string.full_info)
+                      .setPositiveButton(R.string.ok, null)
+                      .setNeutralButton(R.string.open_default_apps) { _, _ -> openDefaultApps() }
+                      .show()
+              }
+
+              private fun defaultFailedDialog() {
+                  MaterialAlertDialogBuilder(act)
+                      .setTitle(R.string.default_failed_title)
+                      .setMessage(R.string.default_failed_msg)
+                      .setPositiveButton(R.string.open_default_apps) { _, _ -> openDefaultApps() }
+                      .setNeutralButton(R.string.open_app_info) { _, _ -> openAppInfo() }
+                      .setNegativeButton(R.string.later, null)
+                      .show()
+              }
+
+              private fun requestDefault() {
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      val rm = act.getSystemService(RoleManager::class.java)
+                      if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_SMS)) {
+                          roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_SMS))
+                      } else {
+                          openDefaultApps()
+                      }
+                  } else {
+                      @Suppress("DEPRECATION")
+                      roleLauncher.launch(
+                          Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT)
+                              .putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, act.packageName)
+                      )
+                  }
+              }
+          }
+          EOF_FILE_10
+          mkdir -p 'app/src/main/java/com/smsshield/app'
+          cat > 'app/src/main/java/com/smsshield/app/Notifier.kt' <<'EOF_FILE_11'
           package com.smsshield.app
 
           import android.Manifest
@@ -1307,9 +1364,9 @@ jobs:
                   return name
               }
           }
-          EOF_FILE_10
+          EOF_FILE_11
           mkdir -p 'app/src/main/java/com/smsshield/app'
-          cat > 'app/src/main/java/com/smsshield/app/Prefs.kt' <<'EOF_FILE_11'
+          cat > 'app/src/main/java/com/smsshield/app/Prefs.kt' <<'EOF_FILE_12'
           package com.smsshield.app
 
           import android.content.Context
@@ -1380,9 +1437,9 @@ jobs:
 
               fun isProtected(c: Context) = (Prefs.enabled(c) || Prefs.busy(c)) && (fullOn(c) || liteOn(c))
           }
-          EOF_FILE_11
+          EOF_FILE_12
           mkdir -p 'app/src/main/java/com/smsshield/app'
-          cat > 'app/src/main/java/com/smsshield/app/Receivers.kt' <<'EOF_FILE_12'
+          cat > 'app/src/main/java/com/smsshield/app/Receivers.kt' <<'EOF_FILE_13'
           package com.smsshield.app
 
           import android.app.Activity
@@ -1483,13 +1540,27 @@ jobs:
                   return START_NOT_STICKY
               }
           }
-          EOF_FILE_12
+          EOF_FILE_13
           mkdir -p 'app/src/main/java/com/smsshield/app'
-          cat > 'app/src/main/java/com/smsshield/app/SettingsActivity.kt' <<'EOF_FILE_13'
+          cat > 'app/src/main/java/com/smsshield/app/SettingsActivity.kt' <<'EOF_FILE_14'
           package com.smsshield.app
 
           import android.content.ClipData
           import android.content.ClipboardManager
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.Paint
+          import android.graphics.Path
+          import android.graphics.Rect
+          import android.graphics.RectF
+          import android.net.Uri
+          import android.widget.FrameLayout
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.core.content.pm.ShortcutInfoCompat
+          import androidx.core.content.pm.ShortcutManagerCompat
+          import androidx.core.graphics.drawable.IconCompat
           import android.os.Bundle
           import android.view.LayoutInflater
           import android.view.View
@@ -1512,6 +1583,14 @@ jobs:
               private lateinit var window: Slider
               private lateinit var whitelist: EditText
               private lateinit var appName: EditText
+              private var pendingName = ""
+
+              private val modes = ModeController(this) { bindModes() }
+
+              private val pickImage =
+                  registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                      if (uri != null) createShortcut(uri)
+                  }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -1549,11 +1628,85 @@ jobs:
                       iconRow.addView(tile)
                   }
 
+                  findViewById<View>(R.id.customShortcut).onTap { askCustomName() }
+
                   findViewById<TextView>(R.id.version).text =
                       getString(R.string.version_fmt, packageManager.getPackageInfo(packageName, 0).versionName)
 
                   threshold.addOnChangeListener { _, value, _ -> thresholdValue.text = getString(R.string.n_otp, value.toInt()) }
                   window.addOnChangeListener { _, value, _ -> windowValue.text = getString(R.string.n_min, value.toInt()) }
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  bindModes()
+              }
+
+              private fun bindModes() = modes.bind(findViewById(R.id.modesRoot))
+
+              private fun askCustomName() {
+                  val pad = (20 * resources.displayMetrics.density).toInt()
+                  val input = EditText(this).apply {
+                      setText(appName.text.toString().ifBlank { Prefs.appName(this@SettingsActivity) })
+                      setSingleLine()
+                      setSelection(text.length)
+                  }
+                  val box = FrameLayout(this).apply {
+                      setPadding(pad, pad / 2, pad, 0)
+                      addView(input)
+                  }
+                  MaterialAlertDialogBuilder(this)
+                      .setTitle(R.string.custom_name_title)
+                      .setView(box)
+                      .setPositiveButton(R.string.custom_pick) { _, _ ->
+                          pendingName = input.text.toString().trim().ifEmpty { Prefs.appName(this) }.take(24)
+                          try {
+                              pickImage.launch("image/*")
+                          } catch (e: Exception) {
+                          }
+                      }
+                      .setNegativeButton(R.string.cancel, null)
+                      .show()
+              }
+
+              /** Gallery ki photo se home screen par apna naam + icon wala shortcut. */
+              private fun createShortcut(uri: Uri) {
+                  if (!ShortcutManagerCompat.isRequestPinShortcutSupported(this)) {
+                      Toast.makeText(this, R.string.custom_unsupported, Toast.LENGTH_LONG).show()
+                      return
+                  }
+                  val bmp = try {
+                      loadIcon(uri, 256)
+                  } catch (e: Exception) {
+                      null
+                  } ?: return
+                  val info = ShortcutInfoCompat.Builder(this, "custom_" + System.currentTimeMillis())
+                      .setShortLabel(pendingName)
+                      .setLongLabel(pendingName)
+                      .setIcon(IconCompat.createWithBitmap(bmp))
+                      .setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
+                      .build()
+                  ShortcutManagerCompat.requestPinShortcut(this, info, null)
+                  Toast.makeText(this, R.string.custom_added, Toast.LENGTH_LONG).show()
+              }
+
+              private fun loadIcon(uri: Uri, size: Int): Bitmap? {
+                  val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                  contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                  var sample = 1
+                  while (bounds.outWidth / (sample * 2) >= size && bounds.outHeight / (sample * 2) >= size) sample *= 2
+                  val src = contentResolver.openInputStream(uri)?.use {
+                      BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+                  } ?: return null
+                  val side = minOf(src.width, src.height)
+                  val crop = Rect((src.width - side) / 2, (src.height - side) / 2, (src.width + side) / 2, (src.height + side) / 2)
+                  val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                  val canvas = Canvas(out)
+                  val r = size * 0.24f
+                  val clip = Path().apply { addRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), r, r, Path.Direction.CW) }
+                  canvas.clipPath(clip)
+                  canvas.drawBitmap(src, crop, Rect(0, 0, size, size), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+                  return out
               }
 
               override fun onPause() {
@@ -1641,9 +1794,9 @@ jobs:
                   h.itemView.setOnClickListener { onClick(e) }
               }
           }
-          EOF_FILE_13
+          EOF_FILE_14
           mkdir -p 'app/src/main/java/com/smsshield/app'
-          cat > 'app/src/main/java/com/smsshield/app/ShieldListener.kt' <<'EOF_FILE_14'
+          cat > 'app/src/main/java/com/smsshield/app/ShieldListener.kt' <<'EOF_FILE_15'
           package com.smsshield.app
 
           import android.app.Notification
@@ -1736,14 +1889,16 @@ jobs:
                   )
               }
           }
-          EOF_FILE_14
+          EOF_FILE_15
           mkdir -p 'app/src/main/java/com/smsshield/app'
-          cat > 'app/src/main/java/com/smsshield/app/SmsRepo.kt' <<'EOF_FILE_15'
+          cat > 'app/src/main/java/com/smsshield/app/SmsRepo.kt' <<'EOF_FILE_16'
           package com.smsshield.app
 
+          import android.app.role.RoleManager
           import android.content.ContentValues
           import android.content.Context
           import android.net.Uri
+          import android.os.Build
           import android.provider.Telephony
 
           data class Conversation(
@@ -1759,8 +1914,21 @@ jobs:
           /** Phone ke SMS database (Telephony provider) se padhna / likhna. */
           object SmsRepo {
 
-              fun isDefault(c: Context): Boolean =
-                  Telephony.Sms.getDefaultSmsPackage(c) == c.packageName
+              /** Android 10+ par role se check (kuch phones par purana tareeka galat jawab deta hai). */
+              fun isDefault(c: Context): Boolean {
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      try {
+                          val rm = c.getSystemService(RoleManager::class.java)
+                          if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_SMS) && rm.isRoleHeld(RoleManager.ROLE_SMS)) return true
+                      } catch (e: Exception) {
+                      }
+                  }
+                  return try {
+                      Telephony.Sms.getDefaultSmsPackage(c) == c.packageName
+                  } catch (e: Exception) {
+                      false
+                  }
+              }
 
               fun conversations(c: Context): List<Conversation> {
                   val map = LinkedHashMap<Long, Conversation>()
@@ -1892,9 +2060,9 @@ jobs:
                   }
               }
           }
-          EOF_FILE_15
+          EOF_FILE_16
           mkdir -p 'app/src/main/java/com/smsshield/app'
-          cat > 'app/src/main/java/com/smsshield/app/SmsSender.kt' <<'EOF_FILE_16'
+          cat > 'app/src/main/java/com/smsshield/app/SmsSender.kt' <<'EOF_FILE_17'
           package com.smsshield.app
 
           import android.app.PendingIntent
@@ -1939,9 +2107,9 @@ jobs:
                   }
               }
           }
-          EOF_FILE_16
+          EOF_FILE_17
           mkdir -p 'app/src/main/java/com/smsshield/app'
-          cat > 'app/src/main/java/com/smsshield/app/Ui.kt' <<'EOF_FILE_17'
+          cat > 'app/src/main/java/com/smsshield/app/Ui.kt' <<'EOF_FILE_18'
           package com.smsshield.app
 
           import android.animation.AnimatorSet
@@ -2209,9 +2377,9 @@ jobs:
                   super.onDetachedFromWindow()
               }
           }
-          EOF_FILE_17
+          EOF_FILE_18
           mkdir -p 'app/src/main/res/anim'
-          cat > 'app/src/main/res/anim/item_enter.xml' <<'EOF_FILE_18'
+          cat > 'app/src/main/res/anim/item_enter.xml' <<'EOF_FILE_19'
           <?xml version="1.0" encoding="utf-8"?>
           <set xmlns:android="http://schemas.android.com/apk/res/android"
               android:interpolator="@android:interpolator/decelerate_cubic"
@@ -2219,17 +2387,17 @@ jobs:
               <translate android:fromYDelta="30%" android:toYDelta="0" />
               <alpha android:fromAlpha="0" android:toAlpha="1" />
           </set>
-          EOF_FILE_18
+          EOF_FILE_19
           mkdir -p 'app/src/main/res/anim'
-          cat > 'app/src/main/res/anim/list_enter.xml' <<'EOF_FILE_19'
+          cat > 'app/src/main/res/anim/list_enter.xml' <<'EOF_FILE_20'
           <?xml version="1.0" encoding="utf-8"?>
           <layoutAnimation xmlns:android="http://schemas.android.com/apk/res/android"
               android:animation="@anim/item_enter"
               android:animationOrder="normal"
               android:delay="12%" />
-          EOF_FILE_19
+          EOF_FILE_20
           mkdir -p 'app/src/main/res/anim'
-          cat > 'app/src/main/res/anim/scale_in.xml' <<'EOF_FILE_20'
+          cat > 'app/src/main/res/anim/scale_in.xml' <<'EOF_FILE_21'
           <?xml version="1.0" encoding="utf-8"?>
           <set xmlns:android="http://schemas.android.com/apk/res/android"
               android:interpolator="@android:interpolator/decelerate_cubic"
@@ -2238,9 +2406,9 @@ jobs:
                   android:pivotX="50%" android:pivotY="50%" />
               <alpha android:fromAlpha="0.4" android:toAlpha="1" />
           </set>
-          EOF_FILE_20
+          EOF_FILE_21
           mkdir -p 'app/src/main/res/anim'
-          cat > 'app/src/main/res/anim/scale_out.xml' <<'EOF_FILE_21'
+          cat > 'app/src/main/res/anim/scale_out.xml' <<'EOF_FILE_22'
           <?xml version="1.0" encoding="utf-8"?>
           <set xmlns:android="http://schemas.android.com/apk/res/android"
               android:interpolator="@android:interpolator/decelerate_cubic"
@@ -2249,9 +2417,9 @@ jobs:
                   android:pivotX="50%" android:pivotY="50%" />
               <alpha android:fromAlpha="1" android:toAlpha="0.4" />
           </set>
-          EOF_FILE_21
+          EOF_FILE_22
           mkdir -p 'app/src/main/res/anim'
-          cat > 'app/src/main/res/anim/slide_in_right.xml' <<'EOF_FILE_22'
+          cat > 'app/src/main/res/anim/slide_in_right.xml' <<'EOF_FILE_23'
           <?xml version="1.0" encoding="utf-8"?>
           <set xmlns:android="http://schemas.android.com/apk/res/android"
               android:interpolator="@android:interpolator/decelerate_cubic"
@@ -2259,9 +2427,9 @@ jobs:
               <translate android:fromXDelta="22%" android:toXDelta="0" />
               <alpha android:fromAlpha="0" android:toAlpha="1" />
           </set>
-          EOF_FILE_22
+          EOF_FILE_23
           mkdir -p 'app/src/main/res/anim'
-          cat > 'app/src/main/res/anim/slide_out_right.xml' <<'EOF_FILE_23'
+          cat > 'app/src/main/res/anim/slide_out_right.xml' <<'EOF_FILE_24'
           <?xml version="1.0" encoding="utf-8"?>
           <set xmlns:android="http://schemas.android.com/apk/res/android"
               android:interpolator="@android:interpolator/accelerate_cubic"
@@ -2269,17 +2437,9 @@ jobs:
               <translate android:fromXDelta="0" android:toXDelta="22%" />
               <alpha android:fromAlpha="1" android:toAlpha="0" />
           </set>
-          EOF_FILE_23
-          mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_badge.xml' <<'EOF_FILE_24'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:angle="0" android:startColor="@color/primary" android:endColor="@color/accent" />
-              <corners android:radius="100dp" />
-          </shape>
           EOF_FILE_24
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_btn.xml' <<'EOF_FILE_25'
+          cat > 'app/src/main/res/drawable/bg_badge.xml' <<'EOF_FILE_25'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <gradient android:angle="0" android:startColor="@color/primary" android:endColor="@color/accent" />
@@ -2287,93 +2447,101 @@ jobs:
           </shape>
           EOF_FILE_25
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_btn_small.xml' <<'EOF_FILE_26'
+          cat > 'app/src/main/res/drawable/bg_btn.xml' <<'EOF_FILE_26'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:angle="0" android:startColor="@color/primary" android:endColor="@color/accent" />
+              <corners android:radius="100dp" />
+          </shape>
+          EOF_FILE_26
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/bg_btn_small.xml' <<'EOF_FILE_27'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <gradient android:angle="0" android:startColor="@color/primary" android:endColor="@color/primary_deep" />
               <corners android:radius="100dp" />
           </shape>
-          EOF_FILE_26
+          EOF_FILE_27
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_bubble_in.xml' <<'EOF_FILE_27'
+          cat > 'app/src/main/res/drawable/bg_bubble_in.xml' <<'EOF_FILE_28'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <solid android:color="@color/surface2" />
               <corners android:topLeftRadius="20dp" android:topRightRadius="20dp"
                   android:bottomRightRadius="20dp" android:bottomLeftRadius="6dp" />
           </shape>
-          EOF_FILE_27
+          EOF_FILE_28
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_bubble_out.xml' <<'EOF_FILE_28'
+          cat > 'app/src/main/res/drawable/bg_bubble_out.xml' <<'EOF_FILE_29'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <gradient android:angle="315" android:startColor="@color/primary" android:endColor="@color/primary_deep" />
               <corners android:topLeftRadius="20dp" android:topRightRadius="20dp"
                   android:bottomRightRadius="6dp" android:bottomLeftRadius="20dp" />
           </shape>
-          EOF_FILE_28
+          EOF_FILE_29
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_card.xml' <<'EOF_FILE_29'
+          cat > 'app/src/main/res/drawable/bg_card.xml' <<'EOF_FILE_30'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <solid android:color="@color/surface" />
               <corners android:radius="22dp" />
               <stroke android:width="1dp" android:color="@color/stroke" />
           </shape>
-          EOF_FILE_29
+          EOF_FILE_30
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_chip_danger.xml' <<'EOF_FILE_30'
+          cat > 'app/src/main/res/drawable/bg_chip_danger.xml' <<'EOF_FILE_31'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <solid android:color="#22FF4D6D" />
               <corners android:radius="100dp" />
           </shape>
-          EOF_FILE_30
+          EOF_FILE_31
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_chip_dim.xml' <<'EOF_FILE_31'
+          cat > 'app/src/main/res/drawable/bg_chip_dim.xml' <<'EOF_FILE_32'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <solid android:color="@color/surface2" />
               <corners android:radius="100dp" />
           </shape>
-          EOF_FILE_31
+          EOF_FILE_32
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_chip_ok.xml' <<'EOF_FILE_32'
+          cat > 'app/src/main/res/drawable/bg_chip_ok.xml' <<'EOF_FILE_33'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <solid android:color="#1F2EE59D" />
               <corners android:radius="100dp" />
               <stroke android:width="1dp" android:color="#552EE59D" />
           </shape>
-          EOF_FILE_32
+          EOF_FILE_33
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_hero.xml' <<'EOF_FILE_33'
+          cat > 'app/src/main/res/drawable/bg_hero.xml' <<'EOF_FILE_34'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <gradient android:angle="315" android:startColor="#FF1D3270" android:centerColor="#FF14204A" android:endColor="#FF0E1430" />
               <corners android:radius="28dp" />
               <stroke android:width="1dp" android:color="#FF2C3F7A" />
           </shape>
-          EOF_FILE_33
+          EOF_FILE_34
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_hero_alert.xml' <<'EOF_FILE_34'
+          cat > 'app/src/main/res/drawable/bg_hero_alert.xml' <<'EOF_FILE_35'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <gradient android:angle="315" android:startColor="#FF5A1630" android:centerColor="#FF2E0F22" android:endColor="#FF170C18" />
               <corners android:radius="28dp" />
               <stroke android:width="1dp" android:color="#FF7A2340" />
           </shape>
-          EOF_FILE_34
+          EOF_FILE_35
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_icon_btn.xml' <<'EOF_FILE_35'
+          cat > 'app/src/main/res/drawable/bg_icon_btn.xml' <<'EOF_FILE_36'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
               <solid android:color="@color/surface2" />
               <stroke android:width="1dp" android:color="@color/stroke" />
           </shape>
-          EOF_FILE_35
+          EOF_FILE_36
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_icon_choice.xml' <<'EOF_FILE_36'
+          cat > 'app/src/main/res/drawable/bg_icon_choice.xml' <<'EOF_FILE_37'
           <?xml version="1.0" encoding="utf-8"?>
           <selector xmlns:android="http://schemas.android.com/apk/res/android">
               <item android:state_selected="true">
@@ -2391,142 +2559,142 @@ jobs:
                   </shape>
               </item>
           </selector>
-          EOF_FILE_36
+          EOF_FILE_37
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_icon_tile.xml' <<'EOF_FILE_37'
+          cat > 'app/src/main/res/drawable/bg_icon_tile.xml' <<'EOF_FILE_38'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <gradient android:angle="315" android:startColor="#334F8CFF" android:endColor="#1A22D3EE" />
               <corners android:radius="14dp" />
           </shape>
-          EOF_FILE_37
+          EOF_FILE_38
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_input.xml' <<'EOF_FILE_38'
+          cat > 'app/src/main/res/drawable/bg_input.xml' <<'EOF_FILE_39'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <solid android:color="@color/surface2" />
               <corners android:radius="26dp" />
               <stroke android:width="1dp" android:color="@color/stroke" />
           </shape>
-          EOF_FILE_38
+          EOF_FILE_39
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_intro.xml' <<'EOF_FILE_39'
+          cat > 'app/src/main/res/drawable/bg_intro.xml' <<'EOF_FILE_40'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <gradient android:type="radial" android:gradientRadius="520dp" android:centerX="0.5" android:centerY="0.32"
                   android:startColor="#FF1A2C63" android:centerColor="#FF0E1534" android:endColor="@color/bg" />
           </shape>
-          EOF_FILE_39
+          EOF_FILE_40
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_send.xml' <<'EOF_FILE_40'
+          cat > 'app/src/main/res/drawable/bg_send.xml' <<'EOF_FILE_41'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
               <gradient android:angle="315" android:startColor="@color/primary" android:endColor="@color/accent" />
           </shape>
-          EOF_FILE_40
+          EOF_FILE_41
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_stat.xml' <<'EOF_FILE_41'
+          cat > 'app/src/main/res/drawable/bg_stat.xml' <<'EOF_FILE_42'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <solid android:color="#14FFFFFF" />
               <corners android:radius="16dp" />
           </shape>
-          EOF_FILE_41
+          EOF_FILE_42
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/bg_warn_bar.xml' <<'EOF_FILE_42'
+          cat > 'app/src/main/res/drawable/bg_warn_bar.xml' <<'EOF_FILE_43'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <solid android:color="#22FF9F43" />
               <corners android:radius="14dp" />
           </shape>
-          EOF_FILE_42
+          EOF_FILE_43
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_add.xml' <<'EOF_FILE_43'
+          cat > 'app/src/main/res/drawable/ic_add.xml' <<'EOF_FILE_44'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFFFF" android:pathData="M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
           </vector>
-          EOF_FILE_43
+          EOF_FILE_44
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_back.xml' <<'EOF_FILE_44'
+          cat > 'app/src/main/res/drawable/ic_back.xml' <<'EOF_FILE_45'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFFFF" android:pathData="M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z" />
           </vector>
-          EOF_FILE_44
+          EOF_FILE_45
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_bolt.xml' <<'EOF_FILE_45'
+          cat > 'app/src/main/res/drawable/ic_bolt.xml' <<'EOF_FILE_46'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFFFF" android:pathData="M7,2v11h3v9l7,-12h-4l4,-8z" />
           </vector>
-          EOF_FILE_45
+          EOF_FILE_46
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_busy.xml' <<'EOF_FILE_46'
+          cat > 'app/src/main/res/drawable/ic_busy.xml' <<'EOF_FILE_47'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFFFF" android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM17,13H7v-2h10v2z" />
           </vector>
-          EOF_FILE_46
+          EOF_FILE_47
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_check.xml' <<'EOF_FILE_47'
+          cat > 'app/src/main/res/drawable/ic_check.xml' <<'EOF_FILE_48'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFFFF" android:pathData="M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z" />
           </vector>
-          EOF_FILE_47
+          EOF_FILE_48
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_contacts.xml' <<'EOF_FILE_48'
+          cat > 'app/src/main/res/drawable/ic_contacts.xml' <<'EOF_FILE_49'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFFFF" android:pathData="M12,12c2.21,0 4,-1.79 4,-4s-1.79,-4 -4,-4 -4,1.79 -4,4 1.79,4 4,4zM12,14c-2.67,0 -8,1.34 -8,4v2h16v-2c0,-2.66 -5.33,-4 -8,-4z" />
           </vector>
-          EOF_FILE_48
+          EOF_FILE_49
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_history.xml' <<'EOF_FILE_49'
+          cat > 'app/src/main/res/drawable/ic_history.xml' <<'EOF_FILE_50'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFFFF" android:pathData="M13,3c-4.97,0 -9,4.03 -9,9H1l3.89,3.89 0.07,0.14L9,12H6c0,-3.87 3.13,-7 7,-7s7,3.13 7,7 -3.13,7 -7,7c-1.93,0 -3.68,-0.79 -4.94,-2.06l-1.42,1.42C8.27,19.99 10.51,21 13,21c4.97,0 9,-4.03 9,-9s-4.03,-9 -9,-9zM12,8v5l4.28,2.54 0.72,-1.21 -3.5,-2.08V8H12z" />
           </vector>
-          EOF_FILE_49
+          EOF_FILE_50
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_launcher_bg.xml' <<'EOF_FILE_50'
+          cat > 'app/src/main/res/drawable/ic_launcher_bg.xml' <<'EOF_FILE_51'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <gradient android:type="radial" android:gradientRadius="80dp" android:centerX="0.5" android:centerY="0.4"
                   android:startColor="#FF1D3270" android:endColor="#FF0A0E1A" />
           </shape>
-          EOF_FILE_50
+          EOF_FILE_51
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_launcher_bg_blue.xml' <<'EOF_FILE_51'
+          cat > 'app/src/main/res/drawable/ic_launcher_bg_blue.xml' <<'EOF_FILE_52'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <gradient android:angle="315" android:startColor="#FF4F8CFF" android:endColor="#FF22D3EE" />
           </shape>
-          EOF_FILE_51
+          EOF_FILE_52
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_launcher_bg_green.xml' <<'EOF_FILE_52'
+          cat > 'app/src/main/res/drawable/ic_launcher_bg_green.xml' <<'EOF_FILE_53'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <gradient android:angle="315" android:startColor="#FF2EE59D" android:endColor="#FF0EA371" />
           </shape>
-          EOF_FILE_52
+          EOF_FILE_53
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_launcher_bg_orange.xml' <<'EOF_FILE_53'
+          cat > 'app/src/main/res/drawable/ic_launcher_bg_orange.xml' <<'EOF_FILE_54'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <gradient android:angle="315" android:startColor="#FFFF9F43" android:endColor="#FFFF4D6D" />
           </shape>
-          EOF_FILE_53
+          EOF_FILE_54
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_launcher_bg_purple.xml' <<'EOF_FILE_54'
+          cat > 'app/src/main/res/drawable/ic_launcher_bg_purple.xml' <<'EOF_FILE_55'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <gradient android:angle="315" android:startColor="#FF8B5CF6" android:endColor="#FF5B21B6" />
           </shape>
-          EOF_FILE_54
+          EOF_FILE_55
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_launcher_bubble_fg.xml' <<'EOF_FILE_55'
+          cat > 'app/src/main/res/drawable/ic_launcher_bubble_fg.xml' <<'EOF_FILE_56'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
               <group android:scaleX="2" android:scaleY="2" android:translateX="30" android:translateY="31">
@@ -2536,9 +2704,9 @@ jobs:
                       android:pathData="M6.5,9h2.4v2.4H6.5zM10.8,9h2.4v2.4h-2.4zM15.1,9h2.4v2.4h-2.4z" />
               </group>
           </vector>
-          EOF_FILE_55
+          EOF_FILE_56
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_launcher_foreground.xml' <<'EOF_FILE_56'
+          cat > 'app/src/main/res/drawable/ic_launcher_foreground.xml' <<'EOF_FILE_57'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
               <group android:scaleX="2.1" android:scaleY="2.1" android:translateX="28.8" android:translateY="28.8">
@@ -2552,9 +2720,9 @@ jobs:
                       android:pathData="M10.3,16.2l-3.6,-3.6 1.3,-1.3 2.3,2.3 5.7,-5.7 1.3,1.3z" />
               </group>
           </vector>
-          EOF_FILE_56
+          EOF_FILE_57
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_launcher_shield_white.xml' <<'EOF_FILE_57'
+          cat > 'app/src/main/res/drawable/ic_launcher_shield_white.xml' <<'EOF_FILE_58'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
               <group android:scaleX="2.1" android:scaleY="2.1" android:translateX="28.8" android:translateY="28.8">
@@ -2564,44 +2732,44 @@ jobs:
                       android:pathData="M10.3,16.2l-3.6,-3.6 1.3,-1.3 2.3,2.3 5.7,-5.7 1.3,1.3z" />
               </group>
           </vector>
-          EOF_FILE_57
+          EOF_FILE_58
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_send.xml' <<'EOF_FILE_58'
+          cat > 'app/src/main/res/drawable/ic_send.xml' <<'EOF_FILE_59'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFFFF" android:pathData="M2.01,21L23,12 2.01,3 2,10l15,2 -15,2z" />
           </vector>
-          EOF_FILE_58
+          EOF_FILE_59
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_settings.xml' <<'EOF_FILE_59'
+          cat > 'app/src/main/res/drawable/ic_settings.xml' <<'EOF_FILE_60'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFFFF" android:pathData="M19.14,12.94c0.04,-0.3 0.06,-0.61 0.06,-0.94c0,-0.32 -0.02,-0.64 -0.07,-0.94l2.03,-1.58c0.18,-0.14 0.23,-0.41 0.12,-0.61l-1.92,-3.32c-0.12,-0.22 -0.37,-0.29 -0.59,-0.22l-2.39,0.96c-0.5,-0.38 -1.03,-0.7 -1.62,-0.94L14.4,2.81c-0.04,-0.24 -0.24,-0.41 -0.48,-0.41h-3.84c-0.24,0 -0.43,0.17 -0.47,0.41L9.25,5.35C8.66,5.59 8.12,5.92 7.63,6.29L5.24,5.33c-0.22,-0.08 -0.47,0 -0.59,0.22L2.74,8.87C2.62,9.08 2.66,9.34 2.86,9.48l2.03,1.58C4.84,11.36 4.8,11.69 4.8,12s0.02,0.64 0.07,0.94l-2.03,1.58c-0.18,0.14 -0.23,0.41 -0.12,0.61l1.92,3.32c0.12,0.22 0.37,0.29 0.59,0.22l2.39,-0.96c0.5,0.38 1.03,0.7 1.62,0.94l0.36,2.54c0.05,0.24 0.24,0.41 0.48,0.41h3.84c0.24,0 0.44,-0.17 0.47,-0.41l0.36,-2.54c0.59,-0.24 1.13,-0.56 1.62,-0.94l2.39,0.96c0.22,0.08 0.47,0 0.59,-0.22l1.92,-3.32c0.12,-0.22 0.07,-0.47 -0.12,-0.61L19.14,12.94zM12,15.6c-1.98,0 -3.6,-1.62 -3.6,-3.6s1.62,-3.6 3.6,-3.6s3.6,1.62 3.6,3.6S13.98,15.6 12,15.6z" />
           </vector>
-          EOF_FILE_59
+          EOF_FILE_60
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_shield.xml' <<'EOF_FILE_60'
+          cat > 'app/src/main/res/drawable/ic_shield.xml' <<'EOF_FILE_61'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFFFF" android:pathData="M12,1L3,5v6c0,5.55 3.84,10.74 9,12 5.16,-1.26 9,-6.45 9,-12V5l-9,-4z" />
           </vector>
-          EOF_FILE_60
+          EOF_FILE_61
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_stat_shield.xml' <<'EOF_FILE_61'
+          cat > 'app/src/main/res/drawable/ic_stat_shield.xml' <<'EOF_FILE_62'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFFFF" android:pathData="M12,1L3,5v6c0,5.55 3.84,10.74 9,12 5.16,-1.26 9,-6.45 9,-12V5l-9,-4zM10,17l-4,-4 1.41,-1.41L10,14.17l6.59,-6.59L18,9l-8,8z" />
           </vector>
-          EOF_FILE_61
+          EOF_FILE_62
           mkdir -p 'app/src/main/res/drawable'
-          cat > 'app/src/main/res/drawable/ic_trash.xml' <<'EOF_FILE_62'
+          cat > 'app/src/main/res/drawable/ic_trash.xml' <<'EOF_FILE_63'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFFFF" android:pathData="M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z" />
           </vector>
-          EOF_FILE_62
+          EOF_FILE_63
           mkdir -p 'app/src/main/res/layout'
-          cat > 'app/src/main/res/layout/activity_blocked.xml' <<'EOF_FILE_63'
+          cat > 'app/src/main/res/layout/activity_blocked.xml' <<'EOF_FILE_64'
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -2678,9 +2846,9 @@ jobs:
                   </LinearLayout>
               </FrameLayout>
           </LinearLayout>
-          EOF_FILE_63
+          EOF_FILE_64
           mkdir -p 'app/src/main/res/layout'
-          cat > 'app/src/main/res/layout/activity_conversation.xml' <<'EOF_FILE_64'
+          cat > 'app/src/main/res/layout/activity_conversation.xml' <<'EOF_FILE_65'
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent"
@@ -2835,11 +3003,12 @@ jobs:
                       android:src="@drawable/ic_send" />
               </LinearLayout>
           </LinearLayout>
-          EOF_FILE_64
+          EOF_FILE_65
           mkdir -p 'app/src/main/res/layout'
-          cat > 'app/src/main/res/layout/activity_intro.xml' <<'EOF_FILE_65'
+          cat > 'app/src/main/res/layout/activity_intro.xml' <<'EOF_FILE_66'
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/introRoot"
               android:layout_width="match_parent"
               android:layout_height="match_parent"
               android:background="@drawable/bg_intro"
@@ -2948,9 +3117,9 @@ jobs:
                   android:textStyle="bold"
                   android:translationY="24dp" />
           </LinearLayout>
-          EOF_FILE_65
+          EOF_FILE_66
           mkdir -p 'app/src/main/res/layout'
-          cat > 'app/src/main/res/layout/activity_main.xml' <<'EOF_FILE_66'
+          cat > 'app/src/main/res/layout/activity_main.xml' <<'EOF_FILE_67'
           <?xml version="1.0" encoding="utf-8"?>
           <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent"
@@ -2979,9 +3148,9 @@ jobs:
                   app:iconTint="@color/white"
                   xmlns:app="http://schemas.android.com/apk/res-auto" />
           </FrameLayout>
-          EOF_FILE_66
+          EOF_FILE_67
           mkdir -p 'app/src/main/res/layout'
-          cat > 'app/src/main/res/layout/activity_settings.xml' <<'EOF_FILE_67'
+          cat > 'app/src/main/res/layout/activity_settings.xml' <<'EOF_FILE_68'
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -3067,6 +3236,8 @@ jobs:
                               android:layout_width="wrap_content"
                               android:layout_height="wrap_content" />
                       </LinearLayout>
+
+                      <include layout="@layout/view_modes" />
 
                       <TextView
                           style="@style/T.Label"
@@ -3253,6 +3424,28 @@ jobs:
                               android:layout_height="wrap_content"
                               android:layout_marginTop="10dp"
                               android:text="@string/icon_note" />
+
+                          <TextView
+                              android:id="@+id/customShortcut"
+                              android:layout_width="match_parent"
+                              android:layout_height="52dp"
+                              android:layout_marginTop="16dp"
+                              android:background="@drawable/bg_btn"
+                              android:clickable="true"
+                              android:focusable="true"
+                              android:foreground="?attr/selectableItemBackground"
+                              android:gravity="center"
+                              android:text="@string/custom_btn"
+                              android:textColor="@color/white"
+                              android:textSize="15sp"
+                              android:textStyle="bold" />
+
+                          <TextView
+                              style="@style/T.Sub"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="8dp"
+                              android:text="@string/custom_note" />
                       </LinearLayout>
 
                       <TextView
@@ -3327,9 +3520,9 @@ jobs:
                   </LinearLayout>
               </ScrollView>
           </LinearLayout>
-          EOF_FILE_67
+          EOF_FILE_68
           mkdir -p 'app/src/main/res/layout'
-          cat > 'app/src/main/res/layout/item_blocked.xml' <<'EOF_FILE_68'
+          cat > 'app/src/main/res/layout/item_blocked.xml' <<'EOF_FILE_69'
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent"
@@ -3406,9 +3599,9 @@ jobs:
                       android:textSize="12sp" />
               </LinearLayout>
           </LinearLayout>
-          EOF_FILE_68
+          EOF_FILE_69
           mkdir -p 'app/src/main/res/layout'
-          cat > 'app/src/main/res/layout/item_conversation.xml' <<'EOF_FILE_69'
+          cat > 'app/src/main/res/layout/item_conversation.xml' <<'EOF_FILE_70'
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent"
@@ -3493,9 +3686,9 @@ jobs:
                   </LinearLayout>
               </LinearLayout>
           </LinearLayout>
-          EOF_FILE_69
+          EOF_FILE_70
           mkdir -p 'app/src/main/res/layout'
-          cat > 'app/src/main/res/layout/item_icon_choice.xml' <<'EOF_FILE_70'
+          cat > 'app/src/main/res/layout/item_icon_choice.xml' <<'EOF_FILE_71'
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="92dp"
@@ -3526,9 +3719,9 @@ jobs:
                   android:textColor="@color/text"
                   android:textSize="12sp" />
           </LinearLayout>
-          EOF_FILE_70
+          EOF_FILE_71
           mkdir -p 'app/src/main/res/layout'
-          cat > 'app/src/main/res/layout/item_msg_in.xml' <<'EOF_FILE_71'
+          cat > 'app/src/main/res/layout/item_msg_in.xml' <<'EOF_FILE_72'
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent"
@@ -3561,9 +3754,9 @@ jobs:
                   android:layout_marginTop="3dp"
                   android:textSize="11sp" />
           </LinearLayout>
-          EOF_FILE_71
+          EOF_FILE_72
           mkdir -p 'app/src/main/res/layout'
-          cat > 'app/src/main/res/layout/item_msg_out.xml' <<'EOF_FILE_72'
+          cat > 'app/src/main/res/layout/item_msg_out.xml' <<'EOF_FILE_73'
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent"
@@ -3596,9 +3789,9 @@ jobs:
                   android:layout_marginTop="3dp"
                   android:textSize="11sp" />
           </LinearLayout>
-          EOF_FILE_72
+          EOF_FILE_73
           mkdir -p 'app/src/main/res/layout'
-          cat > 'app/src/main/res/layout/view_dashboard.xml' <<'EOF_FILE_73'
+          cat > 'app/src/main/res/layout/view_dashboard.xml' <<'EOF_FILE_74'
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent"
@@ -3654,6 +3847,8 @@ jobs:
               <!-- Hero -->
               <LinearLayout
                   android:id="@+id/hero"
+                  android:clickable="true"
+                  android:focusable="true"
                   android:layout_width="match_parent"
                   android:layout_height="wrap_content"
                   android:layout_marginTop="18dp"
@@ -3877,11 +4072,39 @@ jobs:
               </LinearLayout>
 
               <TextView
+                  android:id="@+id/inboxTitle"
                   style="@style/T.Label"
                   android:layout_width="wrap_content"
                   android:layout_height="wrap_content"
                   android:layout_marginStart="4dp"
-                  android:layout_marginTop="26dp"
+                  android:layout_marginTop="28dp"
+                  android:layout_marginBottom="6dp" />
+
+              <TextView
+                  android:id="@+id/inboxHint"
+                  style="@style/T.Sub"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="6dp"
+                  android:background="@drawable/bg_card"
+                  android:gravity="center"
+                  android:padding="22dp" />
+          </LinearLayout>
+          EOF_FILE_74
+          mkdir -p 'app/src/main/res/layout'
+          cat > 'app/src/main/res/layout/view_modes.xml' <<'EOF_FILE_75'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/modesRoot"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:orientation="vertical">
+              <TextView
+                  style="@style/T.Label"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="4dp"
+                  android:layout_marginTop="24dp"
                   android:text="@string/modes_label" />
 
               <!-- Lite card -->
@@ -3994,73 +4217,55 @@ jobs:
                       android:textStyle="bold" />
               </LinearLayout>
 
-              <TextView
-                  android:id="@+id/inboxTitle"
-                  style="@style/T.Label"
-                  android:layout_width="wrap_content"
-                  android:layout_height="wrap_content"
-                  android:layout_marginStart="4dp"
-                  android:layout_marginTop="28dp"
-                  android:layout_marginBottom="6dp" />
-
-              <TextView
-                  android:id="@+id/inboxHint"
-                  style="@style/T.Sub"
-                  android:layout_width="match_parent"
-                  android:layout_height="wrap_content"
-                  android:layout_marginTop="6dp"
-                  android:background="@drawable/bg_card"
-                  android:gravity="center"
-                  android:padding="22dp" />
           </LinearLayout>
-          EOF_FILE_73
+          EOF_FILE_75
           mkdir -p 'app/src/main/res/mipmap-anydpi-v26'
-          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml' <<'EOF_FILE_74'
+          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml' <<'EOF_FILE_76'
           <?xml version="1.0" encoding="utf-8"?>
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
               <background android:drawable="@drawable/ic_launcher_bg" />
               <foreground android:drawable="@drawable/ic_launcher_foreground" />
               <monochrome android:drawable="@drawable/ic_launcher_foreground" />
           </adaptive-icon>
-          EOF_FILE_74
+          EOF_FILE_76
           mkdir -p 'app/src/main/res/mipmap-anydpi-v26'
-          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher_inbox.xml' <<'EOF_FILE_75'
+          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher_inbox.xml' <<'EOF_FILE_77'
           <?xml version="1.0" encoding="utf-8"?>
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
               <background android:drawable="@drawable/ic_launcher_bg_orange" />
               <foreground android:drawable="@drawable/ic_launcher_bubble_fg" />
               <monochrome android:drawable="@drawable/ic_launcher_bubble_fg" />
           </adaptive-icon>
-          EOF_FILE_75
+          EOF_FILE_77
           mkdir -p 'app/src/main/res/mipmap-anydpi-v26'
-          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher_messages.xml' <<'EOF_FILE_76'
+          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher_messages.xml' <<'EOF_FILE_78'
           <?xml version="1.0" encoding="utf-8"?>
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
               <background android:drawable="@drawable/ic_launcher_bg_blue" />
               <foreground android:drawable="@drawable/ic_launcher_bubble_fg" />
               <monochrome android:drawable="@drawable/ic_launcher_bubble_fg" />
           </adaptive-icon>
-          EOF_FILE_76
+          EOF_FILE_78
           mkdir -p 'app/src/main/res/mipmap-anydpi-v26'
-          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher_purple.xml' <<'EOF_FILE_77'
+          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher_purple.xml' <<'EOF_FILE_79'
           <?xml version="1.0" encoding="utf-8"?>
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
               <background android:drawable="@drawable/ic_launcher_bg_purple" />
               <foreground android:drawable="@drawable/ic_launcher_shield_white" />
               <monochrome android:drawable="@drawable/ic_launcher_shield_white" />
           </adaptive-icon>
-          EOF_FILE_77
+          EOF_FILE_79
           mkdir -p 'app/src/main/res/mipmap-anydpi-v26'
-          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher_sms.xml' <<'EOF_FILE_78'
+          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher_sms.xml' <<'EOF_FILE_80'
           <?xml version="1.0" encoding="utf-8"?>
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
               <background android:drawable="@drawable/ic_launcher_bg_green" />
               <foreground android:drawable="@drawable/ic_launcher_bubble_fg" />
               <monochrome android:drawable="@drawable/ic_launcher_bubble_fg" />
           </adaptive-icon>
-          EOF_FILE_78
+          EOF_FILE_80
           mkdir -p 'app/src/main/res/values'
-          cat > 'app/src/main/res/values/colors.xml' <<'EOF_FILE_79'
+          cat > 'app/src/main/res/values/colors.xml' <<'EOF_FILE_81'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <color name="bg">#FF0A0E1A</color>
@@ -4077,9 +4282,9 @@ jobs:
               <color name="subtext">#FF8C96B0</color>
               <color name="white">#FFFFFFFF</color>
           </resources>
-          EOF_FILE_79
+          EOF_FILE_81
           mkdir -p 'app/src/main/res/values'
-          cat > 'app/src/main/res/values/strings.xml' <<'EOF_FILE_80'
+          cat > 'app/src/main/res/values/strings.xml' <<'EOF_FILE_82'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <string name="app_name">SMS Shield</string>
@@ -4102,7 +4307,7 @@ jobs:
               <string name="status_paused">Shield ruka hua hai</string>
               <string name="status_paused_sub">Settings mein shield chalu karo</string>
               <string name="status_setup">Shield setup karo</string>
-              <string name="status_setup_sub">Neeche se Lite ya Full mode chalu karo</string>
+              <string name="status_setup_sub">Yahan tap karo aur Lite ya Full mode chalu karo</string>
               <string name="stat_total">Total roke</string>
               <string name="stat_today">Aaj</string>
               <string name="stat_mode">Mode</string>
@@ -4205,12 +4410,19 @@ jobs:
               <string name="developer">Developer</string>
               <string name="developer_name">SUMIT</string>
               <string name="version_fmt">Version %1$s</string>
+              <string name="custom_btn">＋ Apna naam aur photo se icon banao</string>
+              <string name="custom_note">Gallery se koi bhi photo chuno aur naam likho. Home screen par aapka khud ka icon ban jayega.</string>
+              <string name="custom_name_title">Icon ka naam</string>
+              <string name="custom_pick">Photo chuno</string>
+              <string name="custom_added">Home screen par apna icon dekho! (Phone poochhe to "Add" dabao)</string>
+              <string name="custom_unsupported">Aapka launcher custom icon support nahi karta</string>
+              <string name="tap_hero_settings">Modes chalu karne ke liye tap karo</string>
               <string name="bomb_title">SMS bombing roki gayi</string>
               <string name="bomb_text">Aaj %1$d bomber OTP roke gaye. Dekhne ke liye tap karo.</string>
           </resources>
-          EOF_FILE_80
+          EOF_FILE_82
           mkdir -p 'app/src/main/res/values'
-          cat > 'app/src/main/res/values/themes.xml' <<'EOF_FILE_81'
+          cat > 'app/src/main/res/values/themes.xml' <<'EOF_FILE_83'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <style name="Theme.SmsShield" parent="Theme.Material3.Dark.NoActionBar">
@@ -4298,23 +4510,23 @@ jobs:
                   <item name="tint">@color/text</item>
               </style>
           </resources>
-          EOF_FILE_81
+          EOF_FILE_83
           mkdir -p '.'
-          cat > 'build.gradle.kts' <<'EOF_FILE_82'
+          cat > 'build.gradle.kts' <<'EOF_FILE_84'
           plugins {
               id("com.android.application") version "8.7.3" apply false
               id("org.jetbrains.kotlin.android") version "2.0.21" apply false
           }
-          EOF_FILE_82
+          EOF_FILE_84
           mkdir -p '.'
-          cat > 'gradle.properties' <<'EOF_FILE_83'
+          cat > 'gradle.properties' <<'EOF_FILE_85'
           org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
           android.useAndroidX=true
           android.nonTransitiveRClass=true
           kotlin.code.style=official
-          EOF_FILE_83
+          EOF_FILE_85
           mkdir -p '.'
-          cat > 'settings.gradle.kts' <<'EOF_FILE_84'
+          cat > 'settings.gradle.kts' <<'EOF_FILE_86'
           pluginManagement {
               repositories {
                   google()
@@ -4331,7 +4543,7 @@ jobs:
           }
           rootProject.name = "SmsShield"
           include(":app")
-          EOF_FILE_84
+          EOF_FILE_86
       - name: Restore signing key
         uses: actions/cache@v4
         with:
@@ -4354,8 +4566,8 @@ jobs:
         working-directory: SmsShield
         run: |
           gradle assembleRelease --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk ../SmsShield-v3.apk
+          cp app/build/outputs/apk/release/app-release.apk ../SmsShield-v4.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: SmsShield-v3
-          path: SmsShield-v3.apk
+          name: SmsShield-v4
+          path: SmsShield-v4.apk
